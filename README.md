@@ -114,8 +114,19 @@ docker compose up -d --build
    ```bash
    curl http://localhost:8090/api/status
    ```
-2. **당발(Outbound) 테스트**
-   - Artemis 웹 콘솔(`:8161/console`)에서 `FEP.OUTBOUND.REQ.Q`로 메시지를 발행하고 `FEP.OUTBOUND.RES.Q`에서 응답을 확인합니다.
+2. **당발(Outbound) 테스트 (`Mock 내부 승인계 → Artemis → modern-fep → Mock 대외기관:9000 → 응답`)**
+   - `curl` 한 번으로 당발 전체 왕복을 즉시 실행하거나, Artemis 웹 콘솔(`:8161/console`)에서 직접 발행할 수 있습니다:
+   ```bash
+   # 정상 당발 거래
+   curl -X POST http://localhost:8090/api/core/outbound/send \
+     -H "Content-Type: application/json" \
+     -d '{"body": "TRANSFER:50000"}'
+
+   # 대외기관 지연 / 무응답 / 강제 단절 시뮬레이션
+   curl -X POST http://localhost:8090/api/core/outbound/send \
+     -H "Content-Type: application/json" \
+     -d '{"body": "DELAY:500:AUTH"}'
+   ```
    - 전문 본문(앞 12바이트 거래고유번호 이후) 키워드로 대외기관 장애 시뮬레이션이 가능합니다:
 
    | 전문 예시 | Mock 대외기관 동작 |

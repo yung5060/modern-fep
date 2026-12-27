@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
@@ -24,17 +25,34 @@ import org.springframework.jms.annotation.JmsListener
 import org.springframework.jms.config.DefaultJmsListenerContainerFactory
 import org.springframework.jms.core.JmsTemplate
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 data class MockCoreStatus(
     val enabled: Boolean,
     val requestQueue: String,
     val responseQueue: String,
+    val outboundRequestQueue: String,
+    val outboundResponseQueue: String,
     val defaultDelayMs: Long,
     val receivedRequests: Long,
     val sentResponses: Long,
     val droppedRequests: Long,
+    val outboundSentRequests: Long,
+    val outboundReceivedResponses: Long,
 )
+
+data class CoreOutboundSendResult(
+    val txId: String,
+    val request: String,
+    val response: String,
+    val fepStatus: String?,
+    val fepErrorCode: String?,
+    val fepErrorMessage: String?,
+    val elapsedMs: Long,
+)
+
+class CoreOutboundTimeoutException(message: String) : RuntimeException(message)
 
 /**
  * 타발(Inbound) E2E 테스트용 Mock 내부 승인계/계정계 JMS 자동 응답기.
@@ -49,6 +67,7 @@ data class MockCoreStatus(
  * - 일반 전문 : `defaultDelayMs` 후 `<txId>APPROVED:<본문>` 승인 응답
  */
 class MockCoreApprovalSimulator(
+    private val connectionFactory: ConnectionFactory,
     private val jmsTemplate: JmsTemplate,
     private val properties: MockInstitutionProperties.CoreSimulatorProperties,
 ) : AutoCloseable {
@@ -60,9 +79,12 @@ class MockCoreApprovalSimulator(
     )
 
     private val defaultDelayMs = AtomicLong(properties.defaultDelayMs)
+    private val outboundSequence = AtomicLong(1)
     private val receivedRequests = AtomicLong(0)
     private val sentResponses = AtomicLong(0)
     private val droppedRequests = AtomicLong(0)
+    private val outboundSentRequests = AtomicLong(0)
+    private val outboundReceivedResponses = AtomicLong(0)
 
     @JmsListener(
         destination = "\${mock.institution.core-simulator.request-queue:FEP.INBOUND.REQ.Q}",
@@ -146,6 +168,71 @@ class MockCoreApprovalSimulator(
         }
     }
 
+    /**
+     * 내부 승인계/계정계 입장에서 `FEP.OUTBOUND.REQ.Q`로 당발 요청을 발행하고
+     * `FEP.OUTBOUND.RES.Q`에서 `JMSCorrelationID`로 매칭되는 응답을 대기해 반환한다.
+     */
+    suspend fun sendOutboundRequest(
+        txId: String?,
+        body: String,
+        timeoutMs: Long? = null,
+    ): CoreOutboundSendResult = withContext(Dispatchers.IO) {
+        val resolvedTxId = resolveOutboundTxId(txId)
+        val requestText = resolvedTxId + body
+        val requestBytes = requestText.toByteArray(StandardCharsets.UTF_8)
+        val effectiveTimeoutMs = (timeoutMs ?: properties.outboundDefaultTimeoutMs).coerceAtLeast(100L)
+
+        val startedAt = System.nanoTime()
+        jmsTemplate.send(properties.outboundRequestQueue) { session ->
+            session.createBytesMessage().apply {
+                jmsCorrelationID = resolvedTxId
+                writeBytes(requestBytes)
+            }
+        }
+        outboundSentRequests.incrementAndGet()
+        logger.debug(
+            "MockCoreApprovalSimulator published outbound request to {} (txId='{}'): '{}'",
+            properties.outboundRequestQueue,
+            resolvedTxId,
+            requestText,
+        )
+
+        val receiverTemplate = JmsTemplate(connectionFactory).apply {
+            receiveTimeout = effectiveTimeoutMs
+        }
+        val reply = receiverTemplate.receiveSelected(
+            properties.outboundResponseQueue,
+            "JMSCorrelationID = '$resolvedTxId'",
+        ) ?: throw CoreOutboundTimeoutException(
+            "Outbound JMS request timed out after ${effectiveTimeoutMs}ms waiting on ${properties.outboundResponseQueue} (txId=$resolvedTxId)",
+        )
+
+        outboundReceivedResponses.incrementAndGet()
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        val responseText = String(extractPayload(reply), StandardCharsets.UTF_8)
+        val fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull()
+        val fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull()
+        val fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull()
+
+        CoreOutboundSendResult(
+            txId = resolvedTxId,
+            request = requestText,
+            response = responseText,
+            fepStatus = fepStatus,
+            fepErrorCode = fepErrorCode,
+            fepErrorMessage = fepErrorMessage,
+            elapsedMs = elapsedMs,
+        )
+    }
+
+    private fun resolveOutboundTxId(rawTxId: String?): String {
+        val trimmed = rawTxId?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return "OB" + outboundSequence.getAndIncrement().toString().padStart(10, '0')
+        }
+        return if (trimmed.length >= 12) trimmed.substring(0, 12) else trimmed.padEnd(12, '0')
+    }
+
     fun updateDelay(newDelayMs: Long): MockCoreStatus {
         require(newDelayMs >= 0L) { "defaultDelayMs must be >= 0" }
         defaultDelayMs.set(newDelayMs)
@@ -157,10 +244,14 @@ class MockCoreApprovalSimulator(
         enabled = properties.enabled,
         requestQueue = properties.requestQueue,
         responseQueue = properties.responseQueue,
+        outboundRequestQueue = properties.outboundRequestQueue,
+        outboundResponseQueue = properties.outboundResponseQueue,
         defaultDelayMs = defaultDelayMs.get(),
         receivedRequests = receivedRequests.get(),
         sentResponses = sentResponses.get(),
         droppedRequests = droppedRequests.get(),
+        outboundSentRequests = outboundSentRequests.get(),
+        outboundReceivedResponses = outboundReceivedResponses.get(),
     )
 
     private fun extractPayload(message: Message): ByteArray = when (message) {
@@ -204,9 +295,11 @@ class MockCoreSimulatorConfiguration {
 
     @Bean
     fun mockCoreApprovalSimulator(
+        connectionFactory: ConnectionFactory,
         jmsTemplate: JmsTemplate,
         properties: MockInstitutionProperties,
     ): MockCoreApprovalSimulator = MockCoreApprovalSimulator(
+        connectionFactory = connectionFactory,
         jmsTemplate = jmsTemplate,
         properties = properties.coreSimulator,
     )

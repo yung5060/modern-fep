@@ -41,6 +41,9 @@ data class MockInstitutionProperties(
         val enabled: Boolean = false,
         val requestQueue: String = "FEP.INBOUND.REQ.Q",
         val responseQueue: String = "FEP.INBOUND.RES.Q",
+        val outboundRequestQueue: String = "FEP.OUTBOUND.REQ.Q",
+        val outboundResponseQueue: String = "FEP.OUTBOUND.RES.Q",
+        val outboundDefaultTimeoutMs: Long = 10_000L,
         val listenerConcurrency: String = "2-4",
         val defaultDelayMs: Long = 0L,
     )

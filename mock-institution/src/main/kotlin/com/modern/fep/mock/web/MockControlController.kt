@@ -1,6 +1,7 @@
 package com.modern.fep.mock.web
 
 import com.modern.fep.mock.config.MockInstitutionProperties
+import com.modern.fep.mock.core.CoreOutboundTimeoutException
 import com.modern.fep.mock.core.MockCoreApprovalSimulator
 import com.modern.fep.mock.core.MockCoreStatus
 import com.modern.fep.mock.server.MockExternalTcpServer
@@ -44,6 +45,12 @@ data class VanSendRequest(
     val timeoutMs: Long? = null,
 )
 
+data class CoreOutboundSendRequest(
+    val txId: String? = null,
+    val body: String,
+    val timeoutMs: Long? = null,
+)
+
 data class ApiErrorResponse(
     val error: String,
     val message: String,
@@ -68,10 +75,14 @@ class MockControlController(
             enabled = false,
             requestQueue = properties.coreSimulator.requestQueue,
             responseQueue = properties.coreSimulator.responseQueue,
+            outboundRequestQueue = properties.coreSimulator.outboundRequestQueue,
+            outboundResponseQueue = properties.coreSimulator.outboundResponseQueue,
             defaultDelayMs = properties.coreSimulator.defaultDelayMs,
             receivedRequests = 0,
             sentResponses = 0,
             droppedRequests = 0,
+            outboundSentRequests = 0,
+            outboundReceivedResponses = 0,
         )
         return MockOverallStatusResponse(
             server = externalTcpServer.snapshot(),
@@ -98,6 +109,25 @@ class MockControlController(
             ?: return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(ApiErrorResponse("CORE_SIMULATOR_DISABLED", "Mock core approval simulator is disabled."))
         return ResponseEntity.ok(simulator.updateDelay(request.defaultDelayMs))
+    }
+
+    @PostMapping("/core/outbound/send")
+    suspend fun sendOutboundFromCore(@RequestBody request: CoreOutboundSendRequest): ResponseEntity<Any> {
+        val simulator = coreSimulatorProvider.ifAvailable
+            ?: return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiErrorResponse("CORE_SIMULATOR_DISABLED", "Mock core approval simulator is disabled."))
+        return try {
+            ResponseEntity.ok(
+                simulator.sendOutboundRequest(
+                    txId = request.txId,
+                    body = request.body,
+                    timeoutMs = request.timeoutMs,
+                ),
+            )
+        } catch (ex: CoreOutboundTimeoutException) {
+            ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
+                .body(ApiErrorResponse("TIMEOUT", ex.message ?: "Outbound JMS request timed out"))
+        }
     }
 
     @PostMapping("/van/send")

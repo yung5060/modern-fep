@@ -1,9 +1,12 @@
 package com.modern.fep.mock.core
 
+import com.modern.fep.mock.web.CoreOutboundSendRequest
 import com.modern.fep.mock.web.UpdateCoreConfigRequest
 import jakarta.jms.BytesMessage
 import jakarta.jms.ConnectionFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -91,6 +94,50 @@ class MockCoreApprovalSimulatorIntegrationTest {
         }
     }
 
+    @Test
+    fun `POST api-core-outbound-send로 당발 요청을 발행하고 RES_Q 응답 및 타임아웃 504를 수신한다`() {
+        runBlocking {
+            val webClient = WebTestClient.bindToApplicationContext(applicationContext).build()
+            val fepResponder = launch(Dispatchers.IO) {
+                val jms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
+                val req = jms.receive("FEP.OUTBOUND.REQ.Q") ?: return@launch
+                val corrId = req.jmsCorrelationID
+                val reqText = readBytesText(req as BytesMessage)
+                jms.send("FEP.OUTBOUND.RES.Q") { session ->
+                    session.createBytesMessage().apply {
+                        jmsCorrelationID = corrId
+                        setStringProperty("FEP_STATUS", "OK")
+                        writeBytes("${reqText}_RES".toByteArray(StandardCharsets.UTF_8))
+                    }
+                }
+            }
+
+            // 1) 정상 당발 왕복 (200 OK)
+            webClient.post()
+                .uri("/api/core/outbound/send")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(CoreOutboundSendRequest(txId = "OB0000000077", body = "TRANSFER:50000", timeoutMs = 3000))
+                .exchange()
+                .expectStatus().isOk
+                .expectBody()
+                .jsonPath("$.txId").isEqualTo("OB0000000077")
+                .jsonPath("$.response").isEqualTo("OB0000000077TRANSFER:50000_RES")
+                .jsonPath("$.fepStatus").isEqualTo("OK")
+
+            fepResponder.join()
+
+            // 2) 응답 없을 시 504 GATEWAY_TIMEOUT
+            webClient.post()
+                .uri("/api/core/outbound/send")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(CoreOutboundSendRequest(txId = "OB0000000078", body = "DROP", timeoutMs = 250))
+                .exchange()
+                .expectStatus().isEqualTo(504)
+                .expectBody()
+                .jsonPath("$.error").isEqualTo("TIMEOUT")
+        }
+    }
+
     private fun sendInboundRequest(jms: JmsTemplate, correlationId: String, channelId: String, body: String) {
         jms.send("FEP.INBOUND.REQ.Q") { session ->
             session.createBytesMessage().apply {
@@ -123,7 +170,9 @@ class MockCoreApprovalSimulatorIntegrationTest {
         fun registerProperties(registry: DynamicPropertyRegistry) {
             registry.add("spring.artemis.mode") { "embedded" }
             registry.add("spring.artemis.embedded.persistent") { "false" }
-            registry.add("spring.artemis.embedded.queues") { "FEP.INBOUND.REQ.Q,FEP.INBOUND.RES.Q" }
+            registry.add("spring.artemis.embedded.queues") {
+                "FEP.INBOUND.REQ.Q,FEP.INBOUND.RES.Q,FEP.OUTBOUND.REQ.Q,FEP.OUTBOUND.RES.Q"
+            }
             registry.add("mock.institution.server.enabled") { "false" }
             registry.add("mock.institution.van-client.enabled") { "false" }
             registry.add("mock.institution.core-simulator.enabled") { "true" }
