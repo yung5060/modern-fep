@@ -1,0 +1,38 @@
+package com.modern.fep.mock.config
+
+import org.springframework.boot.context.properties.ConfigurationProperties
+import java.time.Duration
+
+/**
+ * Mock 대외기관 TCP Server 및 Mock VAN TCP Client 설정 (`mock.institution.*`).
+ */
+@ConfigurationProperties(prefix = "mock.institution")
+data class MockInstitutionProperties(
+    val server: ServerProperties = ServerProperties(),
+    val vanClient: VanClientProperties = VanClientProperties(),
+) {
+    data class ServerProperties(
+        val enabled: Boolean = true,
+        val host: String = "0.0.0.0",
+        val port: Int = 9000,
+        val lengthFieldLength: Int = 4,
+        val lengthIncludesHeader: Boolean = false,
+        val defaultDelayMs: Long = 0L,
+        val respondToHeartbeat: Boolean = true,
+        val readerIdleTimeout: Duration = Duration.ofSeconds(120),
+    )
+
+    data class VanClientProperties(
+        val enabled: Boolean = false,
+        val host: String = "127.0.0.1",
+        val port: Int = 9100,
+        val lengthFieldLength: Int = 4,
+        val lengthIncludesHeader: Boolean = false,
+        val connectTimeout: Duration = Duration.ofSeconds(5),
+        val requestTimeout: Duration = Duration.ofSeconds(10),
+        val reconnectDelay: Duration = Duration.ofSeconds(2),
+        val heartbeatEnabled: Boolean = true,
+        val writerIdleTimeout: Duration = Duration.ofSeconds(30),
+        val readerIdleTimeout: Duration = Duration.ofSeconds(75),
+    )
+}

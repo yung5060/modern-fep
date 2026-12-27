@@ -1,0 +1,87 @@
+package com.modern.fep.mock.web
+
+import com.modern.fep.mock.server.MockExternalTcpServer
+import com.modern.fep.mock.server.MockServerStatus
+import com.modern.fep.mock.van.MockVanStatus
+import com.modern.fep.mock.van.MockVanTcpClient
+import com.modern.fep.mock.van.VanNotConnectedException
+import com.modern.fep.mock.van.VanRequestTimeoutException
+import com.modern.fep.mock.van.VanSendResult
+import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RestController
+
+data class MockOverallStatusResponse(
+    val server: MockServerStatus,
+    val vanClient: MockVanStatus,
+)
+
+data class UpdateServerConfigRequest(
+    val defaultDelayMs: Long? = null,
+    val respondToHeartbeat: Boolean? = null,
+)
+
+data class DisconnectResponse(
+    val disconnectedCount: Int,
+)
+
+data class VanSendRequest(
+    val txId: String? = null,
+    val body: String,
+    val timeoutMs: Long? = null,
+)
+
+data class ApiErrorResponse(
+    val error: String,
+    val message: String,
+)
+
+/**
+ * 홈서버에서 curl / HTTP 클라이언트로 Mock 대외기관 서버 상태 제어 및
+ * Mock VAN 타발 요청을 손쉽게 발송할 수 있는 WebFlux REST API.
+ */
+@RestController
+@RequestMapping("/api")
+class MockControlController(
+    private val externalTcpServer: MockExternalTcpServer,
+    private val vanTcpClient: MockVanTcpClient,
+) {
+
+    @GetMapping("/status")
+    fun status(): MockOverallStatusResponse = MockOverallStatusResponse(
+        server = externalTcpServer.snapshot(),
+        vanClient = vanTcpClient.snapshot(),
+    )
+
+    @PostMapping("/server/config")
+    fun updateServerConfig(@RequestBody request: UpdateServerConfigRequest): MockServerStatus =
+        externalTcpServer.updateConfig(
+            newDelayMs = request.defaultDelayMs,
+            newRespondToHeartbeat = request.respondToHeartbeat,
+        )
+
+    @PostMapping("/server/disconnect-all")
+    fun disconnectAll(): DisconnectResponse = DisconnectResponse(
+        disconnectedCount = externalTcpServer.disconnectAll(),
+    )
+
+    @PostMapping("/van/send")
+    suspend fun sendFromVan(@RequestBody request: VanSendRequest): ResponseEntity<Any> = try {
+        val result: VanSendResult = vanTcpClient.send(
+            txId = request.txId,
+            body = request.body,
+            timeoutMs = request.timeoutMs,
+        )
+        ResponseEntity.ok(result)
+    } catch (ex: VanNotConnectedException) {
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+            .body(ApiErrorResponse("NOT_CONNECTED", ex.message ?: "VAN client is not connected"))
+    } catch (ex: VanRequestTimeoutException) {
+        ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
+            .body(ApiErrorResponse("TIMEOUT", ex.message ?: "VAN request timed out"))
+    }
+}

@@ -1,0 +1,146 @@
+package com.modern.fep.eai.jms.inbound
+
+import com.modern.fep.eai.jms.JmsMessageCodec
+import com.modern.fep.tcp.client.FepTcpClientConfig
+import com.modern.fep.tcp.client.HeartbeatConfig
+import com.modern.fep.tcp.client.NettyPersistentTcpClient
+import com.modern.fep.tcp.server.FepTcpServer
+import jakarta.jms.ConnectionFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
+import org.springframework.jms.core.JmsTemplate
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+@SpringBootTest
+@Import(StatefulInboundBridgeIntegrationTest.TimeoutFactoryTestConfig::class)
+class StatefulInboundBridgeIntegrationTest {
+
+    @TestConfiguration
+    class TimeoutFactoryTestConfig {
+        @Bean
+        fun inboundTimeoutResponseFactory(): InboundTimeoutResponseFactory =
+            InboundTimeoutResponseFactory { _, correlationId ->
+                "${correlationId}TIMEOUT_DECLINE".toByteArray(StandardCharsets.US_ASCII)
+            }
+    }
+
+    @Autowired
+    private lateinit var tcpServer: FepTcpServer
+
+    @Autowired
+    private lateinit var bridge: StatefulInboundTcpToJmsBridge
+
+    @Autowired
+    private lateinit var connectionFactory: ConnectionFactory
+
+    @Autowired
+    private lateinit var messageCodec: JmsMessageCodec
+
+    @Test
+    fun `STATEFUL 타발 모드에서 정상 승인 응답 매칭과 내부 지연 시 자동 타임아웃 거절 회신이 동작한다`() = runBlocking {
+        val coreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val coreJms = JmsTemplate(connectionFactory).apply { receiveTimeout = 200L }
+
+        // Mock 내부 승인계: SLOW는 무응답(타임아웃 유도), 일반 요청은 FEP_SOURCE_CHANNEL_ID 없이도 CorrelationID로 회신
+        val coreWorker = coreScope.launch {
+            while (isActive) {
+                val reqMsg = coreJms.receive(FepInboundEaiJmsProperties.DEFAULT_REQUEST_QUEUE) ?: continue
+                val correlationId = reqMsg.jmsCorrelationID
+                val reqText = String(messageCodec.extractPayload(reqMsg), StandardCharsets.US_ASCII)
+                val txId = reqText.substring(0, 12)
+                val body = reqText.substring(12)
+
+                if (body.startsWith("SLOW")) {
+                    continue
+                }
+
+                val responseBytes = "${txId}CORE_OK:$body".toByteArray(StandardCharsets.US_ASCII)
+                coreJms.send(FepInboundEaiJmsProperties.DEFAULT_RESPONSE_QUEUE) { session ->
+                    session.createBytesMessage().apply {
+                        jmsCorrelationID = correlationId
+                        writeBytes(responseBytes)
+                    }
+                }
+            }
+        }
+
+        val vanClient = NettyPersistentTcpClient(
+            config = FepTcpClientConfig(
+                name = "van-stateful",
+                port = tcpServer.boundPort,
+                requestTimeout = 5.seconds,
+                heartbeat = HeartbeatConfig(enabled = false),
+            ),
+        )
+
+        try {
+            vanClient.start()
+            vanClient.awaitConnected(3.seconds)
+            waitUntil(timeoutMs = 2000) { tcpServer.activeConnectionCount == 1 }
+
+            // 1) 정상 승인 요청 -> 내부 승인계 응답 매칭 후 원 VAN 소켓으로 회신
+            val normalRes = vanClient.send("SF0000001001AUTH_10000".toByteArray(StandardCharsets.US_ASCII))
+            assertEquals("SF0000001001CORE_OK:AUTH_10000", String(normalRes, StandardCharsets.US_ASCII))
+
+            // 2) 내부 승인계 무응답(지연) -> FEP가 350ms 후 타임아웃 감지하여 VAN으로 TIMEOUT_DECLINE 자동 회신
+            val beforeTimeouts = bridge.timeoutCount
+            val timeoutRes = vanClient.send("SF0000001002SLOW_AUTH".toByteArray(StandardCharsets.US_ASCII))
+            assertEquals("SF0000001002TIMEOUT_DECLINE", String(timeoutRes, StandardCharsets.US_ASCII))
+
+            waitUntil(timeoutMs = 2000) {
+                bridge.timeoutCount >= beforeTimeouts + 1 && bridge.pendingRequestCount == 0
+            }
+            assertTrue(bridge.completedCount >= 1)
+        } finally {
+            coreWorker.cancel()
+            coreScope.cancel()
+            vanClient.stop()
+        }
+    }
+
+    private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (!predicate()) {
+            if (System.nanoTime() > deadline) {
+                throw AssertionError("Condition was not met within ${timeoutMs}ms")
+            }
+            delay(20.milliseconds)
+        }
+    }
+
+    companion object {
+        @JvmStatic
+        @DynamicPropertySource
+        fun registerProperties(registry: DynamicPropertyRegistry) {
+            registry.add("fep.tcp.server.enabled") { "true" }
+            registry.add("fep.tcp.server.name") { "stateful-inbound-e2e-server" }
+            registry.add("fep.tcp.server.host") { "127.0.0.1" }
+            registry.add("fep.tcp.server.port") { "0" }
+            registry.add("fep.tcp.server.reader-idle-timeout") { "0s" }
+
+            registry.add("fep.eai.jms.inbound.enabled") { "true" }
+            registry.add("fep.eai.jms.inbound.mode") { "STATEFUL" }
+            registry.add("fep.eai.jms.inbound.listener-concurrency") { "2-2" }
+            registry.add("fep.eai.jms.inbound.request-timeout") { "350ms" }
+        }
+    }
+}

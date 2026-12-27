@@ -1,0 +1,76 @@
+# modern-fep + mock-institution 홈서버 배포용 Compose 파일
+#
+# 사전 조건:
+#   홈서버의 기존 인프라 compose.yaml에서 activemq-artemis(61616)가 실행 중이어야 합니다.
+#
+# 실행 예시:
+#   cp .env.example .env   # Artemis 계정/비밀번호 입력
+#   docker compose up -d --build
+#
+# 테스트 예시:
+#   1) Mock 상태 확인: curl http://oksusu-swamp:8090/api/status
+#   2) 타발 VAN 요청 발송:
+#      curl -X POST http://oksusu-swamp:8090/api/van/send \
+#        -H "Content-Type: application/json" \
+#        -d '{"body":"AUTH:10000"}'
+
+services:
+  mock-institution:
+    build:
+      context: .
+      dockerfile: mock-institution/Dockerfile
+    container_name: mock-institution
+    ports:
+      - "8090:8090" # Mock HTTP 제어 API (상태 조회, 지연/Heartbeat 토글, 강제 단절, VAN 발송)
+      - "9000:9000" # Mock 대외기관 TCP Server (modern-fep 당발 Client 접속 포트)
+    environment:
+      MOCK_HTTP_PORT: 8090
+      MOCK_SERVER_ENABLED: "true"
+      MOCK_SERVER_HOST: "0.0.0.0"
+      MOCK_SERVER_PORT: 9000
+      MOCK_SERVER_DEFAULT_DELAY_MS: ${MOCK_SERVER_DEFAULT_DELAY_MS:-0}
+      MOCK_SERVER_RESPOND_HEARTBEAT: ${MOCK_SERVER_RESPOND_HEARTBEAT:-true}
+      # modern-fep 타발 TCP Server(9100)에 상시 연결하는 Mock VAN Client
+      MOCK_VAN_ENABLED: "true"
+      MOCK_VAN_TARGET_HOST: "modern-fep"
+      MOCK_VAN_TARGET_PORT: 9100
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+
+  modern-fep:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: modern-fep
+    depends_on:
+      - mock-institution
+    ports:
+      - "8080:8080" # Spring WebFlux HTTP
+      - "9100:9100" # 타발(Inbound) TCP Server (대외기관/VAN 접속 포트)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      SPRING_PROFILES_ACTIVE: homeserver
+      FEP_HTTP_PORT: 8080
+      # 홈서버 호스트의 Artemis 컨테이너(61616)로 연결 (Tailscale 호스트명 tcp://oksusu-swamp:61616 사용 가능)
+      FEP_ARTEMIS_BROKER_URL: ${FEP_ARTEMIS_BROKER_URL:-tcp://host.docker.internal:61616}
+      FEP_ARTEMIS_USER: ${FEP_ARTEMIS_USER:-fep_admin}
+      FEP_ARTEMIS_PASSWORD: ${FEP_ARTEMIS_PASSWORD:-change_me_artemis}
+      # 당발(Outbound): 같은 compose 네트워크의 mock-institution:9000으로 상시 연결
+      FEP_OUTBOUND_ENABLED: ${FEP_OUTBOUND_ENABLED:-true}
+      FEP_OUTBOUND_HOST: "mock-institution"
+      FEP_OUTBOUND_PORT: 9000
+      FEP_OUTBOUND_MODE: ${FEP_OUTBOUND_MODE:-STATELESS}
+      # 타발(Inbound): 9100 포트에서 Mock VAN 및 외부 대외기관 접속 수용
+      FEP_INBOUND_ENABLED: ${FEP_INBOUND_ENABLED:-true}
+      FEP_INBOUND_HOST: "0.0.0.0"
+      FEP_INBOUND_PORT: 9100
+      FEP_INBOUND_MODE: ${FEP_INBOUND_MODE:-STATELESS}
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    restart: unless-stopped
