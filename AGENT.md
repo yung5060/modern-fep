@@ -15,6 +15,7 @@
 - **Framework**: Spring Boot `4.2.1`
 - **Reactive / Network**: Spring WebFlux, Reactor Netty (`reactor-netty-core`), Netty (`netty-handler`)
 - **EAI / Messaging (JMS)**: Spring JMS + Apache ActiveMQ Artemis (`spring-boot-starter-artemis`, `artemis-jakarta-server` — Embedded 경량 JMS 브로커, 표준 `jakarta.jms` 기반으로 추후 TIBCO EMS `ConnectionFactory` 교체 용이)
+- **Observability**: Spring Boot Actuator + Micrometer Prometheus (`spring-boot-starter-actuator`, `micrometer-registry-prometheus`, `/actuator/prometheus` · `/actuator/health`)
 - **Concurrency**: Kotlin Coroutines (`kotlinx-coroutines-core`, `kotlinx-coroutines-reactor`, `reactor-kotlin-extensions`)
 - **Serialization**: Jackson 3 (`tools.jackson.module:jackson-module-kotlin`)
 - **Build Tool**: Gradle Kotlin DSL (`build.gradle.kts`, Gradle Wrapper `9.9.4`)
@@ -66,6 +67,10 @@
 - **컨테이너 및 홈서버 배포**
   - `Dockerfile` (`modern-fep`), `mock-institution/Dockerfile`, `compose.yaml`, `.env.example`, `application-homeserver.properties`
   - 홈서버 기존 `activemq-artemis(61616)` 컨테이너와 연동해 `docker compose up -d --build`로 동시 기동
+
+### 3-4. 관측성 및 Prometheus 메트릭 (`com.modern.fep.metrics`)
+- `FepMetrics` / `FepObservabilityConfiguration`: `/actuator/prometheus` 스크래핑 엔드포인트와 Spring Boot 4 `HealthIndicator`(`org.springframework.boot.health.contributor`) 등록
+- 노출 커스텀 메트릭: `fep_tcp_client_*` (연결상태, 대기건수, 요청수, 지연 히스토그램, 재연결, Heartbeat), `fep_tcp_server_*` (기동상태, 활성 VAN 세션 수, 송수신 프레임, Heartbeat ACK, 좀비 절단), `fep_eai_outbound_*`, `fep_eai_inbound_*`
 
 ---
 

@@ -1,5 +1,6 @@
 package com.modern.fep.tcp.server
 
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.client.awaitChannelFuture
 import com.modern.fep.tcp.client.awaitNetty
 import com.modern.fep.tcp.exception.FepConnectionClosedException
@@ -48,6 +49,7 @@ class NettyPersistentTcpServer(
     val config: FepTcpServerConfig,
     private val framingStrategy: FramingStrategy = AsciiLengthFieldFramingStrategy(),
     private val heartbeatProtocol: HeartbeatProtocol = FixedPayloadHeartbeatProtocol(),
+    private val metrics: FepMetrics = FepMetrics.NOOP,
     private val onHeartbeatAckSent: ((channelId: String) -> Unit)? = null,
     private val onIdleClientEvicted: ((channelId: String) -> Unit)? = null,
 ) : FepTcpServer {
@@ -79,6 +81,14 @@ class NettyPersistentTcpServer(
 
     override val activeConnectionCount: Int
         get() = activeChannels.size
+
+    init {
+        metrics.bindTcpServerGauges(
+            serverName = config.name,
+            isRunningSupplier = { isRunning },
+            activeConnectionsSupplier = { activeConnectionCount },
+        )
+    }
 
     override fun activeChannelIds(): Set<String> = activeChannels.keys.toSet()
 
@@ -149,9 +159,11 @@ class NettyPersistentTcpServer(
 
         try {
             channel.writeAndFlush(payload).awaitChannelFuture()
+            metrics.recordTcpServerFrame(config.name, "outbound", FepMetrics.OUTCOME_SUCCESS)
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
+            metrics.recordTcpServerFrame(config.name, "outbound", FepMetrics.OUTCOME_ERROR)
             throw FepConnectionClosedException(
                 "Failed to write outbound response to channelId='$channelId' on server '${config.name}'.",
                 ex,
@@ -300,6 +312,7 @@ class NettyPersistentTcpServer(
                 logger.debug("[{}] Received heartbeat request on channelId={}; sending ack.", config.name, channelId)
                 ctx.writeAndFlush(heartbeatAck).addListener { future ->
                     if (future.isSuccess) {
+                        metrics.recordTcpServerHeartbeatAck(config.name)
                         onHeartbeatAckSent?.invoke(channelId)
                     }
                 }
@@ -311,6 +324,7 @@ class NettyPersistentTcpServer(
                 return
             }
 
+            metrics.recordTcpServerFrame(config.name, "inbound", FepMetrics.OUTCOME_SUCCESS)
             val listener = inboundFrameListener.get()
             if (listener != null) {
                 listener(InboundTcpFrame(channelId = channelId, payload = msg))
@@ -333,6 +347,7 @@ class NettyPersistentTcpServer(
                     config.readerIdleTimeout,
                     channelId,
                 )
+                metrics.recordTcpServerIdleEviction(config.name)
                 onIdleClientEvicted?.invoke(channelId)
                 ctx.close()
                 return

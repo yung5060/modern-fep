@@ -187,6 +187,42 @@ chmod +x ./scripts/test-homeserver.sh
 
 ---
 
+## Prometheus / Grafana 모니터링
+
+`modern-fep`은 Spring Boot Actuator + Micrometer Prometheus를 내장하고 있어 별도 에이전트 없이 `/actuator/prometheus`와 `/actuator/health`를 바로 스크래핑할 수 있습니다.
+
+- **메트릭 엔드포인트**: `http://<host>:8080/actuator/prometheus`
+- **헬스체크 (회선 상태 포함)**: `http://<host>:8080/actuator/health`
+
+### 주요 커스텀 FEP 메트릭
+
+| 메트릭명 (Prometheus) | 타입 | 설명 |
+| --- | --- | --- |
+| `fep_tcp_client_connected` | Gauge | 당발 대외기관 소켓 연결 상태 (`1`=연결, `0`=단절) |
+| `fep_tcp_client_pending_requests` | Gauge | 당발 응답 대기 중인 인플라이트 요청 수 |
+| `fep_tcp_client_requests_total` | Counter | 당발 TCP 요청 수 (`mode`, `outcome` 태그별 TPS/오류율) |
+| `fep_tcp_client_request_duration_seconds_bucket` | Histogram | 당발 대외기관 TCP 왕복 지연시간 (P50/P95/P99) |
+| `fep_tcp_client_reconnects_total` | Counter | 당발 자동 재연결 시도 누적 횟수 |
+| `fep_tcp_client_heartbeats_total` | Counter | 당발 Heartbeat(`sent`/`received`) 횟수 |
+| `fep_tcp_server_running` | Gauge | 타발 TCP Server 기동 상태 (`1`/`0`) |
+| `fep_tcp_server_active_connections` | Gauge | 현재 접속 중인 VAN/대외기관 상시 소켓 수 |
+| `fep_tcp_server_frames_total` | Counter | 타발 프레임 송수신 수 (`direction=inbound\|outbound`) |
+| `fep_tcp_server_idle_evictions_total` | Counter | Reader Idle 초과 좀비 클라이언트 절단 횟수 |
+| `fep_eai_outbound_messages_total` / `_duration_seconds` | Counter / Histogram | EAI 당발 브리지 처리량 및 지연시간 |
+| `fep_eai_inbound_messages_total` / `_duration_seconds` | Counter / Histogram | EAI 타발 브리지 처리량 및 지연시간 |
+
+### Prometheus `scrape_configs` 설정 예시
+
+```yaml
+- job_name: "modern-fep"
+  metrics_path: "/actuator/prometheus"
+  scrape_interval: 10s
+  static_configs:
+    - targets: ["host.docker.internal:8080"] # 또는 ["oksusu-swamp:8080"]
+```
+
+---
+
 ## 주요 설정 파일
 
 - [src/main/resources/application.properties](src/main/resources/application.properties): 기본 프로파일 (Embedded Artemis + 외부 TCP/JMS 안전 기본값 `enabled=false`)

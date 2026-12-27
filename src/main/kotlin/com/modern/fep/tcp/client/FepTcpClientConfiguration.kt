@@ -1,11 +1,13 @@
 package com.modern.fep.tcp.client
 
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
 import com.modern.fep.tcp.protocol.CorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedPayloadHeartbeatProtocol
 import com.modern.fep.tcp.protocol.FramingStrategy
 import com.modern.fep.tcp.protocol.HeartbeatProtocol
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
@@ -64,11 +66,13 @@ class FepTcpClientConfiguration {
         framingStrategy: FramingStrategy,
         correlationIdExtractor: CorrelationIdExtractor,
         heartbeatProtocol: HeartbeatProtocol,
+        metricsProvider: ObjectProvider<FepMetrics>,
     ): FepTcpClient = NettyPersistentTcpClient(
         config = properties.toClientConfig(),
         framingStrategy = framingStrategy,
         correlationIdExtractor = correlationIdExtractor,
         heartbeatProtocol = heartbeatProtocol,
+        metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
     )
 
     @Bean

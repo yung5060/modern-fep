@@ -1,5 +1,6 @@
 package com.modern.fep.eai.jms
 
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.client.FepTcpClient
 import com.modern.fep.tcp.protocol.CorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
@@ -46,6 +47,7 @@ class StatelessJmsTcpBridge(
     private val sendBufferCapacity: Int = 1024,
     private val receiveBufferCapacity: Int = 1024,
     private val propagateCorrelationIdHeader: Boolean = true,
+    private val metrics: FepMetrics = FepMetrics.NOOP,
     private val onSendCompleted: ((payload: ByteArray, threadName: String) -> Unit)? = null,
     private val onSendFailed: ((payload: ByteArray, cause: Throwable) -> Unit)? = null,
     private val onReceiveDispatched: ((payload: ByteArray, threadName: String) -> Unit)? = null,
@@ -148,11 +150,13 @@ class StatelessJmsTcpBridge(
                     val senderThread = Thread.currentThread().name
                     tcpClient.sendFireAndForget(payload)
                     _sentCount.incrementAndGet()
+                    metrics.recordEaiOutboundMessage(FepMetrics.MODE_STATELESS, "send", FepMetrics.OUTCOME_SUCCESS)
                     onSendCompleted?.invoke(payload, senderThread)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Throwable) {
                     _sendFailureCount.incrementAndGet()
+                    metrics.recordEaiOutboundMessage(FepMetrics.MODE_STATELESS, "send", FepMetrics.OUTCOME_ERROR)
                     logger.warn(
                         "Stateless TCP sendFireAndForget failed ({} bytes): {}",
                         payload.size,
@@ -189,6 +193,7 @@ class StatelessJmsTcpBridge(
         val result = inboundChannel.trySend(payload)
         if (result.isFailure) {
             _droppedReceiveCount.incrementAndGet()
+            metrics.recordEaiOutboundMessage(FepMetrics.MODE_STATELESS, "receive", FepMetrics.OUTCOME_DROPPED)
             logger.error(
                 "Inbound stateless receive buffer (capacity={}) is full or closed; dropping {} byte frame.",
                 receiveBufferCapacity,
@@ -218,10 +223,12 @@ class StatelessJmsTcpBridge(
                 payload = payload,
             )
             _receivedCount.incrementAndGet()
+            metrics.recordEaiOutboundMessage(FepMetrics.MODE_STATELESS, "receive", FepMetrics.OUTCOME_SUCCESS)
             onReceiveDispatched?.invoke(payload, receiverThread)
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
+            metrics.recordEaiOutboundMessage(FepMetrics.MODE_STATELESS, "receive", FepMetrics.OUTCOME_ERROR)
             logger.error(
                 "Failed to publish inbound stateless response to {} ({} bytes, correlationId={}).",
                 defaultResponseQueue,

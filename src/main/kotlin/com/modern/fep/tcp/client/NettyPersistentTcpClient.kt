@@ -1,6 +1,8 @@
 package com.modern.fep.tcp.client
 
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.exception.FepConnectionClosedException
+import com.modern.fep.tcp.exception.FepDuplicateCorrelationIdException
 import com.modern.fep.tcp.exception.FepNotConnectedException
 import com.modern.fep.tcp.exception.FepRequestTimeoutException
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
@@ -62,6 +64,7 @@ class NettyPersistentTcpClient(
     private val correlationIdExtractor: CorrelationIdExtractor = FixedOffsetCorrelationIdExtractor(),
     private val heartbeatProtocol: HeartbeatProtocol = FixedPayloadHeartbeatProtocol(),
     private val backoffPolicy: ExponentialBackoffPolicy = ExponentialBackoffPolicy(config.reconnect),
+    private val metrics: FepMetrics = FepMetrics.NOOP,
     private val onHeartbeatSent: (() -> Unit)? = null,
     private val onHeartbeatReceived: (() -> Unit)? = null,
     private val onUnmatchedMessage: ((ByteArray) -> Unit)? = null,
@@ -93,6 +96,14 @@ class NettyPersistentTcpClient(
 
     override val pendingRequestCount: Int
         get() = pendingRequests.size
+
+    init {
+        metrics.bindTcpClientGauges(
+            clientName = config.name,
+            isConnectedSupplier = { isConnected },
+            pendingRequestsSupplier = { pendingRequestCount },
+        )
+    }
 
     override fun start() {
         check(!closed.get()) { "FEP TCP client '${config.name}' is already closed and cannot be restarted." }
@@ -145,18 +156,28 @@ class NettyPersistentTcpClient(
     override suspend fun send(correlationId: String, payload: ByteArray, timeout: Duration?): ByteArray {
         val effectiveTimeout = timeout ?: config.requestTimeout
         require(effectiveTimeout > Duration.ZERO) { "timeout must be positive: $effectiveTimeout" }
+        val startedAt = System.nanoTime()
 
         if (closed.get()) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATEFUL, FepMetrics.OUTCOME_CONNECTION_CLOSED)
             throw FepConnectionClosedException("FEP TCP client '${config.name}' is closed.")
         }
 
         val channel = activeChannel.get()?.takeIf { it.isActive }
-            ?: throw FepNotConnectedException(
+        if (channel == null) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATEFUL, FepMetrics.OUTCOME_NOT_CONNECTED)
+            throw FepNotConnectedException(
                 "FEP TCP client '${config.name}' is not connected to ${config.host}:${config.port} (state=${_state.value}).",
             )
+        }
 
         // 응답이 송신 직후 도착하는 경합(race condition)을 막기 위해 writeAndFlush 이전에 먼저 등록한다.
-        val deferred = pendingRequests.register(correlationId)
+        val deferred = try {
+            pendingRequests.register(correlationId)
+        } catch (ex: FepDuplicateCorrelationIdException) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATEFUL, FepMetrics.OUTCOME_DUPLICATE_ID)
+            throw ex
+        }
 
         try {
             try {
@@ -164,6 +185,12 @@ class NettyPersistentTcpClient(
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Throwable) {
+                metrics.recordTcpClientRequest(
+                    config.name,
+                    FepMetrics.MODE_STATEFUL,
+                    FepMetrics.OUTCOME_CONNECTION_CLOSED,
+                    System.nanoTime() - startedAt,
+                )
                 throw FepConnectionClosedException(
                     "Failed to write telegram for correlationId=$correlationId on client '${config.name}'.",
                     ex,
@@ -171,11 +198,32 @@ class NettyPersistentTcpClient(
             }
 
             return try {
-                withTimeout(effectiveTimeout) {
+                val response = withTimeout(effectiveTimeout) {
                     deferred.await()
                 }
+                metrics.recordTcpClientRequest(
+                    config.name,
+                    FepMetrics.MODE_STATEFUL,
+                    FepMetrics.OUTCOME_SUCCESS,
+                    System.nanoTime() - startedAt,
+                )
+                response
             } catch (ex: TimeoutCancellationException) {
+                metrics.recordTcpClientRequest(
+                    config.name,
+                    FepMetrics.MODE_STATEFUL,
+                    FepMetrics.OUTCOME_TIMEOUT,
+                    System.nanoTime() - startedAt,
+                )
                 throw FepRequestTimeoutException(correlationId, effectiveTimeout, ex)
+            } catch (ex: FepConnectionClosedException) {
+                metrics.recordTcpClientRequest(
+                    config.name,
+                    FepMetrics.MODE_STATEFUL,
+                    FepMetrics.OUTCOME_CONNECTION_CLOSED,
+                    System.nanoTime() - startedAt,
+                )
+                throw ex
             }
         } finally {
             pendingRequests.remove(correlationId, deferred)
@@ -184,19 +232,25 @@ class NettyPersistentTcpClient(
 
     override suspend fun sendFireAndForget(payload: ByteArray) {
         if (closed.get()) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATELESS, FepMetrics.OUTCOME_CONNECTION_CLOSED)
             throw FepConnectionClosedException("FEP TCP client '${config.name}' is closed.")
         }
 
         val channel = activeChannel.get()?.takeIf { it.isActive }
-            ?: throw FepNotConnectedException(
+        if (channel == null) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATELESS, FepMetrics.OUTCOME_NOT_CONNECTED)
+            throw FepNotConnectedException(
                 "FEP TCP client '${config.name}' is not connected to ${config.host}:${config.port} (state=${_state.value}).",
             )
+        }
 
         try {
             channel.writeAndFlush(payload).awaitChannelFuture()
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATELESS, FepMetrics.OUTCOME_SUCCESS)
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
+            metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATELESS, FepMetrics.OUTCOME_CONNECTION_CLOSED)
             throw FepConnectionClosedException(
                 "Failed to write fire-and-forget telegram (${payload.size} bytes) on client '${config.name}'.",
                 ex,
@@ -292,6 +346,7 @@ class NettyPersistentTcpClient(
                 // 연결 단절 직후 즉시 스핀 재연결하지 않고 1차 백오프 후 재접속한다.
                 attempt = 1
                 _state.value = ConnectionState.RECONNECTING
+                metrics.recordTcpClientReconnectAttempt(config.name)
                 val reconnectDelay = backoffPolicy.nextDelay(attempt)
                 logger.info(
                     "[{}] Connection lost. Scheduling reconnect attempt #{} in {}...",
@@ -321,6 +376,7 @@ class NettyPersistentTcpClient(
                 }
 
                 _state.value = ConnectionState.RECONNECTING
+                metrics.recordTcpClientReconnectAttempt(config.name)
                 val reconnectDelay = backoffPolicy.nextDelay(attempt)
                 logger.warn(
                     "[{}] Failed to connect to {}:{}. Retrying attempt #{} in {}...",
@@ -430,6 +486,7 @@ class NettyPersistentTcpClient(
         override fun channelRead0(ctx: ChannelHandlerContext, msg: ByteArray) {
             if (heartbeatProtocol.isHeartbeatResponse(msg)) {
                 logger.debug("[{}] Received heartbeat response ({} bytes).", config.name, msg.size)
+                metrics.recordTcpClientHeartbeat(config.name, "received")
                 onHeartbeatReceived?.invoke()
                 return
             }
@@ -494,6 +551,7 @@ class NettyPersistentTcpClient(
                             logger.debug("[{}] Writer idle detected; sending heartbeat request.", config.name)
                             ctx.writeAndFlush(heartbeatRequest).addListener { future ->
                                 if (future.isSuccess) {
+                                    metrics.recordTcpClientHeartbeat(config.name, "sent")
                                     onHeartbeatSent?.invoke()
                                 } else {
                                     logger.warn(

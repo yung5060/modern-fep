@@ -34,6 +34,10 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-artemis")
 	implementation("org.apache.activemq:artemis-jakarta-server")
 
+	// Observability (Spring Boot Actuator + Prometheus 메트릭 노출)
+	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	runtimeOnly("io.micrometer:micrometer-registry-prometheus")
+
 	// Kotlin & Coroutines
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")

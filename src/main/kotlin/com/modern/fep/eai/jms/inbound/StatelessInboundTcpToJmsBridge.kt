@@ -1,6 +1,7 @@
 package com.modern.fep.eai.jms.inbound
 
 import com.modern.fep.eai.jms.JmsMessageCodec
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.protocol.CorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.server.FepTcpServer
@@ -47,6 +48,7 @@ class StatelessInboundTcpToJmsBridge(
     private val sendBufferCapacity: Int = 1024,
     private val propagateCorrelationIdHeader: Boolean = true,
     private val fallbackSingleActiveChannel: Boolean = false,
+    private val metrics: FepMetrics = FepMetrics.NOOP,
     private val onForwardedToEai: ((frame: InboundTcpFrame, threadName: String) -> Unit)? = null,
     private val onRepliedToExternal: ((channelId: String, payload: ByteArray, threadName: String) -> Unit)? = null,
 ) : InboundJmsResponseHandler, AutoCloseable {
@@ -145,6 +147,7 @@ class StatelessInboundTcpToJmsBridge(
                     val targetChannelId = resolveTargetChannelId(sourceChannelId)
                     if (targetChannelId == null) {
                         _replyFailureCount.incrementAndGet()
+                        metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "reply_to_external", FepMetrics.OUTCOME_ERROR)
                         logger.warn(
                             "Cannot route inbound JMS response ({} bytes): missing {} header and no fallback channel available.",
                             payload.size,
@@ -155,11 +158,13 @@ class StatelessInboundTcpToJmsBridge(
 
                     tcpServer.send(targetChannelId, payload)
                     _repliedToExternalCount.incrementAndGet()
+                    metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "reply_to_external", FepMetrics.OUTCOME_SUCCESS)
                     onRepliedToExternal?.invoke(targetChannelId, payload, senderThread)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Throwable) {
                     _replyFailureCount.incrementAndGet()
+                    metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "reply_to_external", FepMetrics.OUTCOME_ERROR)
                     logger.warn(
                         "Failed to write inbound reply to channelId={} ({} bytes): {}",
                         sourceChannelId,
@@ -206,6 +211,7 @@ class StatelessInboundTcpToJmsBridge(
         val result = inboundTcpChannel.trySend(frame)
         if (result.isFailure) {
             _droppedInboundCount.incrementAndGet()
+            metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "forward_to_eai", FepMetrics.OUTCOME_DROPPED)
             logger.error(
                 "Inbound TCP receive buffer (capacity={}) is full or closed; dropping {} byte frame from channelId={}.",
                 receiveBufferCapacity,
@@ -232,10 +238,12 @@ class StatelessInboundTcpToJmsBridge(
                 payload = frame.payload,
             )
             _forwardedToEaiCount.incrementAndGet()
+            metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "forward_to_eai", FepMetrics.OUTCOME_SUCCESS)
             onForwardedToEai?.invoke(frame, receiverThread)
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
+            metrics.recordEaiInboundMessage(FepMetrics.MODE_STATELESS, "forward_to_eai", FepMetrics.OUTCOME_ERROR)
             logger.error(
                 "Failed to publish inbound TCP request from channelId={} to {} ({} bytes).",
                 frame.channelId,

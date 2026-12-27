@@ -1,5 +1,6 @@
 package com.modern.fep.eai.jms
 
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.client.FepTcpClient
 import com.modern.fep.tcp.exception.FepConnectionClosedException
 import com.modern.fep.tcp.exception.FepDuplicateCorrelationIdException
@@ -42,6 +43,7 @@ class OutboundJmsToTcpBridge(
     private val messageCodec: JmsMessageCodec = JmsMessageCodec(),
     private val maxInFlightRequests: Int = 256,
     private val requestTimeout: Duration? = null,
+    private val metrics: FepMetrics = FepMetrics.NOOP,
 ) : OutboundJmsMessageHandler, AutoCloseable {
 
     private val logger = LoggerFactory.getLogger(OutboundJmsToTcpBridge::class.java)
@@ -55,6 +57,7 @@ class OutboundJmsToTcpBridge(
     init {
         require(defaultResponseQueue.isNotBlank()) { "defaultResponseQueue must not be blank" }
         require(maxInFlightRequests > 0) { "maxInFlightRequests must be > 0, but was $maxInFlightRequests" }
+        metrics.bindEaiOutboundInFlightGauge(FepMetrics.MODE_STATEFUL) { inFlightCount }
     }
 
     /**
@@ -136,9 +139,16 @@ class OutboundJmsToTcpBridge(
         headerCorrelationId: String?,
         replyTo: Destination?,
     ) {
+        val startedAt = System.nanoTime()
         val tcpCorrelationId = try {
             correlationIdExtractor.extract(payload)
         } catch (ex: FepFrameException) {
+            metrics.recordEaiOutboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_FRAME_ERROR,
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Failed to extract TCP correlationId from payload (jmsCorrelationId={}): {}",
                 headerCorrelationId,
@@ -169,10 +179,22 @@ class OutboundJmsToTcpBridge(
                 correlationId = replyCorrelationId,
                 payload = tcpResponse,
             )
+            metrics.recordEaiOutboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_SUCCESS,
+                durationNanos = System.nanoTime() - startedAt,
+            )
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
             val errorCode = mapErrorCode(ex)
+            metrics.recordEaiOutboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = errorCode.lowercase(),
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Outbound FEP transaction failed (tcpCorrelationId={}, jmsCorrelationId={}, errorCode={}): {}",
                 tcpCorrelationId,

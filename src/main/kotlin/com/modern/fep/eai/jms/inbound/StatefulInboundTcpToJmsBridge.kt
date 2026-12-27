@@ -1,6 +1,7 @@
 package com.modern.fep.eai.jms.inbound
 
 import com.modern.fep.eai.jms.JmsMessageCodec
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.client.PendingRequestRegistry
 import com.modern.fep.tcp.exception.FepDuplicateCorrelationIdException
 import com.modern.fep.tcp.exception.FepFrameException
@@ -46,6 +47,7 @@ class StatefulInboundTcpToJmsBridge(
     private val maxInFlightRequests: Int = 256,
     private val requestTimeout: Duration = 10.seconds,
     private val timeoutResponseFactory: InboundTimeoutResponseFactory? = null,
+    private val metrics: FepMetrics = FepMetrics.NOOP,
 ) : InboundJmsResponseHandler, AutoCloseable {
 
     private val logger = LoggerFactory.getLogger(StatefulInboundTcpToJmsBridge::class.java)
@@ -73,6 +75,7 @@ class StatefulInboundTcpToJmsBridge(
     val unmatchedResponseCount: Long get() = _unmatchedResponseCount.get()
 
     init {
+        metrics.bindEaiInboundPendingGauge(FepMetrics.MODE_STATEFUL) { pendingRequestCount }
         tcpServer.setInboundFrameListener { frame ->
             onTcpInboundFrame(frame)
         }
@@ -97,9 +100,16 @@ class StatefulInboundTcpToJmsBridge(
     }
 
     private suspend fun processInboundTransaction(frame: InboundTcpFrame) {
+        val startedAt = System.nanoTime()
         val correlationId = try {
             correlationIdExtractor.extract(frame.payload)
         } catch (ex: FepFrameException) {
+            metrics.recordEaiInboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_FRAME_ERROR,
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Failed to extract correlationId from inbound TCP frame on channelId={} ({} bytes): {}",
                 frame.channelId,
@@ -112,6 +122,12 @@ class StatefulInboundTcpToJmsBridge(
         val deferred = try {
             pendingRequests.register(correlationId)
         } catch (ex: FepDuplicateCorrelationIdException) {
+            metrics.recordEaiInboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_DUPLICATE_ID,
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Duplicate inbound correlationId={} from channelId={}; rejecting duplicate request.",
                 correlationId,
@@ -134,8 +150,20 @@ class StatefulInboundTcpToJmsBridge(
 
             tcpServer.send(frame.channelId, responsePayload)
             _completedCount.incrementAndGet()
+            metrics.recordEaiInboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_SUCCESS,
+                durationNanos = System.nanoTime() - startedAt,
+            )
         } catch (ex: TimeoutCancellationException) {
             _timeoutCount.incrementAndGet()
+            metrics.recordEaiInboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_TIMEOUT,
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Inbound transaction timed out after {} waiting for internal EAI response (correlationId={}, channelId={}).",
                 requestTimeout,
@@ -157,6 +185,12 @@ class StatefulInboundTcpToJmsBridge(
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
+            metrics.recordEaiInboundMessage(
+                mode = FepMetrics.MODE_STATEFUL,
+                direction = "roundtrip",
+                outcome = FepMetrics.OUTCOME_ERROR,
+                durationNanos = System.nanoTime() - startedAt,
+            )
             logger.warn(
                 "Inbound transaction failed (correlationId={}, channelId={}): {}",
                 correlationId,

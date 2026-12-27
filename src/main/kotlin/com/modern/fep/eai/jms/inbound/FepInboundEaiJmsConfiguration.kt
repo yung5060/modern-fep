@@ -1,6 +1,7 @@
 package com.modern.fep.eai.jms.inbound
 
 import com.modern.fep.eai.jms.JmsMessageCodec
+import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.protocol.CorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.server.FepTcpServer
@@ -64,6 +65,7 @@ class FepInboundEaiJmsConfiguration {
         requestPublisher: InboundJmsRequestPublisher,
         correlationIdExtractorProvider: ObjectProvider<CorrelationIdExtractor>,
         messageCodecProvider: ObjectProvider<JmsMessageCodec>,
+        metricsProvider: ObjectProvider<FepMetrics>,
         properties: FepInboundEaiJmsProperties,
     ): StatelessInboundTcpToJmsBridge = StatelessInboundTcpToJmsBridge(
         tcpServer = tcpServer,
@@ -77,6 +79,7 @@ class FepInboundEaiJmsConfiguration {
         sendBufferCapacity = properties.stateless.sendBufferCapacity,
         propagateCorrelationIdHeader = properties.stateless.propagateCorrelationIdHeader,
         fallbackSingleActiveChannel = properties.stateless.fallbackSingleActiveChannel,
+        metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
     )
 
     @Bean
@@ -88,6 +91,7 @@ class FepInboundEaiJmsConfiguration {
         correlationIdExtractorProvider: ObjectProvider<CorrelationIdExtractor>,
         messageCodecProvider: ObjectProvider<JmsMessageCodec>,
         timeoutResponseFactoryProvider: ObjectProvider<InboundTimeoutResponseFactory>,
+        metricsProvider: ObjectProvider<FepMetrics>,
         properties: FepInboundEaiJmsProperties,
     ): StatefulInboundTcpToJmsBridge = StatefulInboundTcpToJmsBridge(
         tcpServer = tcpServer,
@@ -98,6 +102,7 @@ class FepInboundEaiJmsConfiguration {
         maxInFlightRequests = properties.maxInFlightRequests,
         requestTimeout = properties.requestTimeout.toKotlinDuration(),
         timeoutResponseFactory = timeoutResponseFactoryProvider.getIfAvailable(),
+        metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
     )
 
     @Bean
