@@ -110,6 +110,21 @@ docker compose up -d --build
 
 ### 3. 동작 확인 및 시뮬레이션 테스트
 
+홈서버에서 아래 통합 시나리오 스크립트로 당발·타발·지연·무응답·강제 단절/재연결·동시성 테스트를 한 번에 실행할 수 있습니다 (`curl`만 필요):
+
+```bash
+chmod +x ./scripts/test-homeserver.sh
+
+./scripts/test-homeserver.sh                              # 전체 10개 시나리오 실행 (http://localhost:8090)
+./scripts/test-homeserver.sh all http://oksusu-swamp:8090 # Tailscale 호스트 대상 실행
+./scripts/test-homeserver.sh outbound                     # 당발 정상 거래만 실행
+./scripts/test-homeserver.sh outbound-disconnect          # 강제 단절 후 자동 재연결 검증
+./scripts/test-homeserver.sh inbound                      # 타발 정상 승인만 실행
+./scripts/test-homeserver.sh concurrent                   # 당발 10건 + 타발 10건 동시 멀티플렉싱 테스트
+```
+
+개별 `curl` 명령어로 직접 확인하려면 아래와 같이 호출합니다:
+
 1. **연결 상태 및 송수신 통계 확인**
    ```bash
    curl http://localhost:8090/api/status
