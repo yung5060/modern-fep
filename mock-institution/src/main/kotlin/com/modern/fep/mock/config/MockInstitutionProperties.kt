@@ -10,6 +10,7 @@ import java.time.Duration
 data class MockInstitutionProperties(
     val server: ServerProperties = ServerProperties(),
     val vanClient: VanClientProperties = VanClientProperties(),
+    val coreSimulator: CoreSimulatorProperties = CoreSimulatorProperties(),
 ) {
     data class ServerProperties(
         val enabled: Boolean = true,
@@ -34,5 +35,13 @@ data class MockInstitutionProperties(
         val heartbeatEnabled: Boolean = true,
         val writerIdleTimeout: Duration = Duration.ofSeconds(30),
         val readerIdleTimeout: Duration = Duration.ofSeconds(75),
+    )
+
+    data class CoreSimulatorProperties(
+        val enabled: Boolean = false,
+        val requestQueue: String = "FEP.INBOUND.REQ.Q",
+        val responseQueue: String = "FEP.INBOUND.RES.Q",
+        val listenerConcurrency: String = "2-4",
+        val defaultDelayMs: Long = 0L,
     )
 }

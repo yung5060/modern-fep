@@ -30,6 +30,9 @@ dependencies {
 	implementation("io.projectreactor.netty:reactor-netty-core")
 	implementation("io.netty:netty-handler")
 
+	// Mock 내부 승인계 JMS 워커 (ActiveMQ Artemis / TIBCO EMS 호환)
+	implementation("org.springframework.boot:spring-boot-starter-artemis")
+
 	// Kotlin & Coroutines
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
@@ -39,6 +42,7 @@ dependencies {
 
 	// Test
 	testImplementation("org.springframework.boot:spring-boot-starter-webflux-test")
+	testImplementation("org.apache.activemq:artemis-jakarta-server")
 	testImplementation("io.projectreactor:reactor-test")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
 	testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test")

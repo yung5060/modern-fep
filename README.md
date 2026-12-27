@@ -136,12 +136,27 @@ docker compose up -d --build
    curl -X POST http://localhost:8090/api/server/disconnect-all
    ```
 
-4. **타발(Inbound) 테스트**
-   - 내부 승인계 소비자가 `FEP.INBOUND.REQ.Q`를 받아 `FEP_SOURCE_CHANNEL_ID` 헤더를 유지해 `FEP.INBOUND.RES.Q`로 회신하는 상태에서 Mock VAN 요청 발송:
+4. **타발(Inbound) 테스트 (`Mock VAN → modern-fep:9100 → Artemis → Mock 내부 승인계 → 응답`)**
+   - `compose.yaml`에서 `MOCK_CORE_ENABLED=true`로 Mock 내부 승인계가 자동 실행되므로, `curl` 한 번으로 타발 왕복 전체를 즉시 검증할 수 있습니다:
    ```bash
+   # 정상 승인 (APPROVED:AUTH:10000)
    curl -X POST http://localhost:8090/api/van/send \
      -H "Content-Type: application/json" \
      -d '{"body": "AUTH:10000"}'
+
+   # 내부 승인계 지연 / 거절 / 무응답 시뮬레이션
+   curl -X POST http://localhost:8090/api/van/send \
+     -H "Content-Type: application/json" \
+     -d '{"body": "DELAY:500:AUTH:20000"}'
+
+   curl -X POST http://localhost:8090/api/van/send \
+     -H "Content-Type: application/json" \
+     -d '{"body": "DECLINE:LIMIT"}'
+
+   # 런타임 내부 승인계 기본 지연 변경
+   curl -X POST http://localhost:8090/api/core/config \
+     -H "Content-Type: application/json" \
+     -d '{"defaultDelayMs": 200}'
    ```
 
 ---

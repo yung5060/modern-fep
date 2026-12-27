@@ -1,0 +1,217 @@
+package com.modern.fep.mock.core
+
+import com.modern.fep.mock.config.MockInstitutionProperties
+import jakarta.annotation.PreDestroy
+import jakarta.jms.BytesMessage
+import jakarta.jms.ConnectionFactory
+import jakarta.jms.Message
+import jakarta.jms.Session
+import jakarta.jms.TextMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.slf4j.LoggerFactory
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.jms.annotation.EnableJms
+import org.springframework.jms.annotation.JmsListener
+import org.springframework.jms.config.DefaultJmsListenerContainerFactory
+import org.springframework.jms.core.JmsTemplate
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
+
+data class MockCoreStatus(
+    val enabled: Boolean,
+    val requestQueue: String,
+    val responseQueue: String,
+    val defaultDelayMs: Long,
+    val receivedRequests: Long,
+    val sentResponses: Long,
+    val droppedRequests: Long,
+)
+
+/**
+ * 타발(Inbound) E2E 테스트용 Mock 내부 승인계/계정계 JMS 자동 응답기.
+ *
+ * `FEP.INBOUND.REQ.Q`로부터 타발 요청 전문을 수신한 뒤 `FEP_SOURCE_CHANNEL_ID`와 `JMSCorrelationID`를
+ * 그대로 유지해 `FEP.INBOUND.RES.Q`로 승인/거절 응답을 자동 회신한다.
+ *
+ * 본문(거래고유번호 12바이트 이후) 시뮬레이션 규칙:
+ * - `DROP...` : 의도적 무응답 (타임아웃 테스트)
+ * - `DELAY:<ms>:<내용>` : 지정된 ms 비동기 지연 후 `<txId>APPROVED:<내용>` 응답
+ * - `DECLINE...` : `<txId>DECLINED:<본문>` 거절 응답
+ * - 일반 전문 : `defaultDelayMs` 후 `<txId>APPROVED:<본문>` 승인 응답
+ */
+class MockCoreApprovalSimulator(
+    private val jmsTemplate: JmsTemplate,
+    private val properties: MockInstitutionProperties.CoreSimulatorProperties,
+) : AutoCloseable {
+
+    private val logger = LoggerFactory.getLogger(MockCoreApprovalSimulator::class.java)
+
+    private val simulatorScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineName("mock-core-approval-simulator"),
+    )
+
+    private val defaultDelayMs = AtomicLong(properties.defaultDelayMs)
+    private val receivedRequests = AtomicLong(0)
+    private val sentResponses = AtomicLong(0)
+    private val droppedRequests = AtomicLong(0)
+
+    @JmsListener(
+        destination = "\${mock.institution.core-simulator.request-queue:FEP.INBOUND.REQ.Q}",
+        containerFactory = MockCoreSimulatorConfiguration.LISTENER_FACTORY_BEAN_NAME,
+    )
+    fun onInboundRequest(message: Message) {
+        val sourceChannelId = runCatching {
+            message.getStringProperty(HEADER_FEP_SOURCE_CHANNEL_ID)?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        val correlationId = runCatching {
+            message.jmsCorrelationID?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        val payload = extractPayload(message)
+
+        receivedRequests.incrementAndGet()
+        val text = String(payload, StandardCharsets.UTF_8)
+        val txId = if (text.length >= 12) text.substring(0, 12) else ""
+        val body = if (text.length >= 12) text.substring(12) else text
+
+        logger.debug(
+            "MockCoreApprovalSimulator received inbound request (txId='{}', channelId='{}'): '{}'",
+            txId,
+            sourceChannelId,
+            text,
+        )
+
+        if (body.startsWith("DROP")) {
+            droppedRequests.incrementAndGet()
+            logger.info("MockCoreApprovalSimulator simulating DROP for txId='{}'.", txId)
+            return
+        }
+
+        val (replyDelayMs, responseText) = when {
+            body.startsWith("DELAY:") -> {
+                val parts = body.split(":", limit = 3)
+                val parsedDelay = parts.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: defaultDelayMs.get()
+                val innerBody = parts.getOrNull(2) ?: ""
+                parsedDelay to "${txId}APPROVED:$innerBody"
+            }
+
+            body.startsWith("DECLINE") -> {
+                defaultDelayMs.get() to "${txId}DECLINED:$body"
+            }
+
+            else -> {
+                defaultDelayMs.get() to "${txId}APPROVED:$body"
+            }
+        }
+
+        val responseBytes = responseText.toByteArray(StandardCharsets.UTF_8)
+
+        simulatorScope.launch {
+            try {
+                if (replyDelayMs > 0L) {
+                    delay(replyDelayMs)
+                }
+                jmsTemplate.send(properties.responseQueue) { session ->
+                    session.createBytesMessage().apply {
+                        if (!correlationId.isNullOrBlank()) {
+                            jmsCorrelationID = correlationId
+                        }
+                        if (!sourceChannelId.isNullOrBlank()) {
+                            setStringProperty(HEADER_FEP_SOURCE_CHANNEL_ID, sourceChannelId)
+                        }
+                        writeBytes(responseBytes)
+                    }
+                }
+                sentResponses.incrementAndGet()
+                logger.debug(
+                    "MockCoreApprovalSimulator replied to {} (txId='{}', channelId='{}'): '{}'",
+                    properties.responseQueue,
+                    txId,
+                    sourceChannelId,
+                    responseText,
+                )
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Throwable) {
+                logger.error("MockCoreApprovalSimulator failed to publish reply for txId='{}'.", txId, ex)
+            }
+        }
+    }
+
+    fun updateDelay(newDelayMs: Long): MockCoreStatus {
+        require(newDelayMs >= 0L) { "defaultDelayMs must be >= 0" }
+        defaultDelayMs.set(newDelayMs)
+        logger.info("Updated MockCoreApprovalSimulator defaultDelayMs={}", newDelayMs)
+        return snapshot()
+    }
+
+    fun snapshot(): MockCoreStatus = MockCoreStatus(
+        enabled = properties.enabled,
+        requestQueue = properties.requestQueue,
+        responseQueue = properties.responseQueue,
+        defaultDelayMs = defaultDelayMs.get(),
+        receivedRequests = receivedRequests.get(),
+        sentResponses = sentResponses.get(),
+        droppedRequests = droppedRequests.get(),
+    )
+
+    private fun extractPayload(message: Message): ByteArray = when (message) {
+        is BytesMessage -> {
+            val len = message.bodyLength.toInt()
+            if (len <= 0) ByteArray(0) else ByteArray(len).also { message.readBytes(it) }
+        }
+
+        is TextMessage -> (message.text ?: "").toByteArray(StandardCharsets.UTF_8)
+        else -> ByteArray(0)
+    }
+
+    @PreDestroy
+    override fun close() {
+        simulatorScope.cancel()
+    }
+
+    companion object {
+        const val HEADER_FEP_SOURCE_CHANNEL_ID = "FEP_SOURCE_CHANNEL_ID"
+    }
+}
+
+@Configuration
+@EnableJms
+@ConditionalOnProperty(
+    prefix = "mock.institution.core-simulator",
+    name = ["enabled"],
+    havingValue = "true",
+)
+class MockCoreSimulatorConfiguration {
+
+    @Bean(name = [LISTENER_FACTORY_BEAN_NAME])
+    fun mockCoreJmsListenerContainerFactory(
+        connectionFactory: ConnectionFactory,
+        properties: MockInstitutionProperties,
+    ): DefaultJmsListenerContainerFactory = DefaultJmsListenerContainerFactory().apply {
+        setConnectionFactory(connectionFactory)
+        setConcurrency(properties.coreSimulator.listenerConcurrency)
+        setSessionAcknowledgeMode(Session.AUTO_ACKNOWLEDGE)
+    }
+
+    @Bean
+    fun mockCoreApprovalSimulator(
+        jmsTemplate: JmsTemplate,
+        properties: MockInstitutionProperties,
+    ): MockCoreApprovalSimulator = MockCoreApprovalSimulator(
+        jmsTemplate = jmsTemplate,
+        properties = properties.coreSimulator,
+    )
+
+    companion object {
+        const val LISTENER_FACTORY_BEAN_NAME = "mockCoreJmsListenerContainerFactory"
+    }
+}

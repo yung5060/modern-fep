@@ -61,7 +61,8 @@
 - **Gradle 서브모듈 (`mock-institution/`, 패키지 `com.modern.fep.mock`)**
   - `MockExternalTcpServer` (포트 `9000`): `modern-fep` 당발 TCP Client 접속 수용, `PING`/`PONG` Heartbeat, 전문 본문 기반 시뮬레이션(`DELAY:<ms>:`, `DROP`, `DISCONNECT`) 지원
   - `MockVanTcpClient` (대상 `modern-fep:9100`): 타발 TCP Server에 상시 연결하여 VAN 승인 요청 송신
-  - `MockControlController` (포트 `8090`): `GET /api/status`, `POST /api/server/config`, `POST /api/server/disconnect-all`, `POST /api/van/send`
+  - `MockCoreApprovalSimulator` (`mock.institution.core-simulator.enabled=true`): 타발 `FEP.INBOUND.REQ.Q`를 소비해 `FEP_SOURCE_CHANNEL_ID`와 `JMSCorrelationID`를 유지하며 `FEP.INBOUND.RES.Q`로 자동 승인/지연(`DELAY:<ms>:`)/거절(`DECLINE`)/무응답(`DROP`) 회신
+  - `MockControlController` (포트 `8090`): `GET /api/status`, `POST /api/server/config`, `POST /api/server/disconnect-all`, `POST /api/core/config`, `POST /api/van/send`
 - **컨테이너 및 홈서버 배포**
   - `Dockerfile` (`modern-fep`), `mock-institution/Dockerfile`, `compose.yaml`, `.env.example`, `application-homeserver.properties`
   - 홈서버 기존 `activemq-artemis(61616)` 컨테이너와 연동해 `docker compose up -d --build`로 동시 기동
