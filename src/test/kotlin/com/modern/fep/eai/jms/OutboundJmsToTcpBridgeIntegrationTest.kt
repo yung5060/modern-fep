@@ -93,6 +93,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         assertNotNull(reply, "Expected reply message for $eaiGuid")
         assertTrue(reply is BytesMessage)
         assertEquals(eaiGuid, reply!!.jmsCorrelationID)
+        assertTrue(reply.jmsExpiration > 0L, "Expected positive JMSExpiration (message TTL) on outbound reply")
         assertEquals(JmsMessageCodec.STATUS_OK, reply.getStringProperty(JmsMessageCodec.HEADER_FEP_STATUS))
 
         val responseText = String(messageCodec.extractPayload(reply), StandardCharsets.US_ASCII)

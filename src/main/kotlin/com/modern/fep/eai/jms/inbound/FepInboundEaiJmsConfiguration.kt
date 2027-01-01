@@ -35,12 +35,23 @@ class FepInboundEaiJmsConfiguration {
     @Bean
     @ConditionalOnMissingBean
     fun inboundJmsRequestPublisher(
-        jmsTemplate: JmsTemplate,
+        connectionFactory: ConnectionFactory,
         messageCodecProvider: ObjectProvider<JmsMessageCodec>,
-    ): InboundJmsRequestPublisher = SpringInboundJmsRequestPublisher(
-        jmsTemplate = jmsTemplate,
-        messageCodec = messageCodecProvider.getIfAvailable { JmsMessageCodec() },
-    )
+        properties: FepInboundEaiJmsProperties,
+    ): InboundJmsRequestPublisher {
+        // 온라인 타발 요청 전용 JmsTemplate으로 분리하여 로그 큐 등 타 발행기와 TTL/QoS 간섭을 차단한다.
+        val requestTemplate = JmsTemplate(connectionFactory).apply {
+            val ttlMs = properties.messageTtl.toMillis()
+            if (ttlMs > 0L) {
+                isExplicitQosEnabled = true
+                timeToLive = ttlMs
+            }
+        }
+        return SpringInboundJmsRequestPublisher(
+            jmsTemplate = requestTemplate,
+            messageCodec = messageCodecProvider.getIfAvailable { JmsMessageCodec() },
+        )
+    }
 
     @Bean(name = [LISTENER_CONTAINER_FACTORY_BEAN_NAME])
     fun fepInboundJmsListenerContainerFactory(

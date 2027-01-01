@@ -26,6 +26,7 @@ import org.springframework.jms.annotation.JmsListener
 import org.springframework.jms.config.DefaultJmsListenerContainerFactory
 import org.springframework.jms.core.JmsTemplate
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -91,6 +92,7 @@ class MockCoreApprovalSimulator(
     )
 
     private val defaultDelayMs = AtomicLong(properties.defaultDelayMs)
+    private val bootInstanceTag = generateBootTag()
     private val outboundSequence = AtomicLong(1)
     private val receivedRequests = AtomicLong(0)
     private val sentResponses = AtomicLong(0)
@@ -358,7 +360,8 @@ class MockCoreApprovalSimulator(
     private fun resolveOutboundTxId(rawTxId: String?): String {
         val trimmed = rawTxId?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            return "OB" + outboundSequence.getAndIncrement().toString().padStart(10, '0')
+            val seq = (outboundSequence.getAndIncrement() % 1_000_000L).toString().padStart(6, '0')
+            return "OB$bootInstanceTag$seq"
         }
         return if (trimmed.length >= 12) trimmed.substring(0, 12) else trimmed.padEnd(12, '0')
     }
@@ -401,6 +404,13 @@ class MockCoreApprovalSimulator(
 
     companion object {
         const val HEADER_FEP_SOURCE_CHANNEL_ID = "FEP_SOURCE_CHANNEL_ID"
+        private const val BASE36_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        private val RANDOM = SecureRandom()
+
+        private fun generateBootTag(): String =
+            buildString(4) {
+                repeat(4) { append(BASE36_CHARS[RANDOM.nextInt(BASE36_CHARS.length)]) }
+            }
     }
 }
 
@@ -426,13 +436,21 @@ class MockCoreSimulatorConfiguration {
     @Bean
     fun mockCoreApprovalSimulator(
         connectionFactory: ConnectionFactory,
-        jmsTemplate: JmsTemplate,
         properties: MockInstitutionProperties,
-    ): MockCoreApprovalSimulator = MockCoreApprovalSimulator(
-        connectionFactory = connectionFactory,
-        jmsTemplate = jmsTemplate,
-        properties = properties.coreSimulator,
-    )
+    ): MockCoreApprovalSimulator {
+        val coreJmsTemplate = JmsTemplate(connectionFactory).apply {
+            val ttlMs = properties.coreSimulator.messageTtl.toMillis()
+            if (ttlMs > 0L) {
+                isExplicitQosEnabled = true
+                timeToLive = ttlMs
+            }
+        }
+        return MockCoreApprovalSimulator(
+            connectionFactory = connectionFactory,
+            jmsTemplate = coreJmsTemplate,
+            properties = properties.coreSimulator,
+        )
+    }
 
     companion object {
         const val LISTENER_FACTORY_BEAN_NAME = "mockCoreJmsListenerContainerFactory"

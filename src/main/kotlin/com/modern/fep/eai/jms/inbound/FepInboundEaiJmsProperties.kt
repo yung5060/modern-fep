@@ -16,6 +16,7 @@ data class FepInboundEaiJmsProperties(
     val listenerConcurrency: String = "2-4",
     val maxInFlightRequests: Int = 256,
     val requestTimeout: Duration = Duration.ofSeconds(10),
+    val messageTtl: Duration = DEFAULT_MESSAGE_TTL,
     val stateless: StatelessProperties = StatelessProperties(),
 ) {
     data class StatelessProperties(
@@ -42,10 +43,12 @@ data class FepInboundEaiJmsProperties(
         require(!requestTimeout.isZero && !requestTimeout.isNegative) {
             "requestTimeout must be positive: $requestTimeout"
         }
+        require(!messageTtl.isNegative) { "messageTtl must be >= 0: $messageTtl" }
     }
 
     companion object {
         const val DEFAULT_REQUEST_QUEUE = "FEP.INBOUND.REQ.Q"
         const val DEFAULT_RESPONSE_QUEUE = "FEP.INBOUND.RES.Q"
+        val DEFAULT_MESSAGE_TTL: Duration = Duration.ofSeconds(30)
     }
 }

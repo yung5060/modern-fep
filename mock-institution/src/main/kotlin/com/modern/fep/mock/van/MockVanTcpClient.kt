@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.context.SmartLifecycle
 import org.springframework.stereotype.Component
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,6 +89,7 @@ class MockVanTcpClient(
     private val activeChannel = AtomicReference<Channel?>(null)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<ByteArray>>()
 
+    private val bootInstanceTag = generateBootTag()
     private val txSequence = AtomicLong(1)
     private val sentRequests = AtomicLong(0)
     private val receivedResponses = AtomicLong(0)
@@ -235,7 +237,8 @@ class MockVanTcpClient(
     private fun resolveTxId(rawTxId: String?): String {
         val trimmed = rawTxId?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            return "VN" + txSequence.getAndIncrement().toString().padStart(10, '0')
+            val seq = (txSequence.getAndIncrement() % 1_000_000L).toString().padStart(6, '0')
+            return "VN$bootInstanceTag$seq"
         }
         return if (trimmed.length >= 12) {
             trimmed.substring(0, 12)
@@ -386,5 +389,12 @@ class MockVanTcpClient(
     companion object {
         private val PING_BYTES = "PING".toByteArray(StandardCharsets.US_ASCII)
         private val PONG_BYTES = "PONG".toByteArray(StandardCharsets.US_ASCII)
+        private const val BASE36_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        private val RANDOM = SecureRandom()
+
+        private fun generateBootTag(): String =
+            buildString(4) {
+                repeat(4) { append(BASE36_CHARS[RANDOM.nextInt(BASE36_CHARS.length)]) }
+            }
     }
 }

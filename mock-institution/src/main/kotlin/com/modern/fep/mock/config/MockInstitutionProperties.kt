@@ -46,5 +46,10 @@ data class MockInstitutionProperties(
         val outboundDefaultTimeoutMs: Long = 10_000L,
         val listenerConcurrency: String = "2-4",
         val defaultDelayMs: Long = 0L,
-    )
+        val messageTtl: Duration = Duration.ofSeconds(30),
+    ) {
+        init {
+            require(!messageTtl.isNegative) { "messageTtl must be >= 0: $messageTtl" }
+        }
+    }
 }

@@ -36,12 +36,23 @@ class FepEaiJmsConfiguration {
     @Bean
     @ConditionalOnMissingBean
     fun jmsResponsePublisher(
-        jmsTemplate: JmsTemplate,
+        connectionFactory: ConnectionFactory,
         messageCodec: JmsMessageCodec,
-    ): JmsResponsePublisher = SpringJmsResponsePublisher(
-        jmsTemplate = jmsTemplate,
-        messageCodec = messageCodec,
-    )
+        properties: FepEaiJmsProperties,
+    ): JmsResponsePublisher {
+        // 온라인 응답 전용 JmsTemplate으로 분리하여 추후 로그 큐 발행기와 TTL/QoS 설정이 섞이지 않게 한다.
+        val replyTemplate = JmsTemplate(connectionFactory).apply {
+            val ttlMs = properties.messageTtl.toMillis()
+            if (ttlMs > 0L) {
+                isExplicitQosEnabled = true
+                timeToLive = ttlMs
+            }
+        }
+        return SpringJmsResponsePublisher(
+            jmsTemplate = replyTemplate,
+            messageCodec = messageCodec,
+        )
+    }
 
     @Bean(name = [LISTENER_CONTAINER_FACTORY_BEAN_NAME])
     fun fepJmsListenerContainerFactory(

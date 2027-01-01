@@ -48,7 +48,8 @@ class MockCoreApprovalSimulatorIntegrationTest {
         sendInboundRequest(jms, "VN0000000001", "ch-van-01", "VN0000000001AUTH:10000")
         val okReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'VN0000000001'")
         assertNotNull(okReply)
-        assertEquals("ch-van-01", okReply!!.getStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID))
+        assertTrue(okReply!!.jmsExpiration > 0L, "Expected positive JMSExpiration on mock core inbound reply")
+        assertEquals("ch-van-01", okReply.getStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID))
         assertEquals("VN0000000001APPROVED:AUTH:10000", readBytesText(okReply as BytesMessage))
 
         // 2) DELAY:<ms>: 지연 승인 요청
@@ -103,6 +104,7 @@ class MockCoreApprovalSimulatorIntegrationTest {
             val fepResponder = launch(Dispatchers.IO) {
                 val jms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
                 val req = jms.receive("FEP.OUTBOUND.REQ.Q") ?: return@launch
+                assertTrue(req.jmsExpiration > 0L, "Expected positive JMSExpiration on mock core outbound request")
                 val corrId = req.jmsCorrelationID
                 val reqText = readBytesText(req as BytesMessage)
                 jms.send("FEP.OUTBOUND.RES.Q") { session ->

@@ -64,6 +64,7 @@ class StatefulInboundBridgeIntegrationTest {
         val coreWorker = coreScope.launch {
             while (isActive) {
                 val reqMsg = coreJms.receive(FepInboundEaiJmsProperties.DEFAULT_REQUEST_QUEUE) ?: continue
+                assertTrue(reqMsg.jmsExpiration > 0L, "Expected positive JMSExpiration (message TTL) on inbound request")
                 val correlationId = reqMsg.jmsCorrelationID
                 val reqText = String(messageCodec.extractPayload(reqMsg), StandardCharsets.US_ASCII)
                 val txId = reqText.substring(0, 12)
