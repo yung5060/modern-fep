@@ -53,6 +53,8 @@ class ColdLoaderConfig:
         self.warehouse_bucket = os.getenv("ICEBERG_WAREHOUSE_BUCKET", "warehouse")
 
         self.iceberg_rest_uri = os.getenv("ICEBERG_REST_URI", "http://seaweedfs:8181")
+        self.iceberg_auth_mode = os.getenv("ICEBERG_AUTH_MODE", "sigv4").lower()
+        self.iceberg_signing_name = os.getenv("ICEBERG_SIGNING_NAME", "s3tables")
         self.iceberg_namespace = os.getenv("ICEBERG_NAMESPACE", "fep_cold")
         self.iceberg_table = os.getenv("ICEBERG_TABLE", "tx_log_cold")
 
@@ -79,19 +81,31 @@ def ensure_s3_bucket(cfg: ColdLoaderConfig) -> None:
 
 
 def build_iceberg_catalog(cfg: ColdLoaderConfig) -> Catalog:
-    return load_catalog(
-        "seaweedfs",
-        **{
-            "type": "rest",
-            "uri": cfg.iceberg_rest_uri,
-            "warehouse": cfg.warehouse_bucket,
-            "s3.endpoint": cfg.s3_endpoint,
-            "s3.access-key-id": cfg.s3_access_key,
-            "s3.secret-access-key": cfg.s3_secret_key,
-            "s3.region": cfg.s3_region,
-            "s3.path-style-access": "true",
-        },
-    )
+    props: dict[str, str] = {
+        "type": "rest",
+        "uri": cfg.iceberg_rest_uri,
+        "warehouse": cfg.warehouse_bucket,
+        "s3.endpoint": cfg.s3_endpoint,
+        "s3.access-key-id": cfg.s3_access_key,
+        "s3.secret-access-key": cfg.s3_secret_key,
+        "s3.region": cfg.s3_region,
+        "s3.path-style-access": "true",
+    }
+    if cfg.iceberg_auth_mode == "sigv4":
+        props.update(
+            {
+                "rest.sigv4-enabled": "true",
+                "rest.signing-name": cfg.iceberg_signing_name,
+                "rest.signing-region": cfg.s3_region,
+                "client.access-key-id": cfg.s3_access_key,
+                "client.secret-access-key": cfg.s3_secret_key,
+                "client.region": cfg.s3_region,
+            }
+        )
+    elif cfg.iceberg_auth_mode == "oauth2":
+        props["credential"] = f"{cfg.s3_access_key}:{cfg.s3_secret_key}"
+
+    return load_catalog("seaweedfs", **props)
 
 
 def ensure_iceberg_table(cfg: ColdLoaderConfig) -> Table:

@@ -52,6 +52,8 @@ Spark·Flink·Trino 같은 무거운 JVM 분산 엔진 없이, **SeaweedFS(`weed
       S3_REGION: "us-east-1"
       ICEBERG_WAREHOUSE_BUCKET: "warehouse"
       ICEBERG_REST_URI: "http://seaweedfs:8181"
+      ICEBERG_AUTH_MODE: "sigv4"
+      ICEBERG_SIGNING_NAME: "s3tables"
       ICEBERG_NAMESPACE: "fep_cold"
       ICEBERG_TABLE: "tx_log_cold"
       # 소파일 방지 마이크로배치 기준 (500건 또는 30초마다 ZSTD Parquet 1파일 커밋)

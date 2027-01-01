@@ -38,6 +38,8 @@ def main() -> int:
     args = parse_args()
 
     rest_uri = os.getenv("ICEBERG_REST_URI", "http://seaweedfs:8181")
+    auth_mode = os.getenv("ICEBERG_AUTH_MODE", "sigv4").lower()
+    signing_name = os.getenv("ICEBERG_SIGNING_NAME", "s3tables")
     s3_endpoint = os.getenv("S3_ENDPOINT", "http://seaweedfs:8333")
     s3_access = os.getenv("S3_ACCESS_KEY", "fep_admin")
     s3_secret = os.getenv("S3_SECRET_KEY", "fep_admin")
@@ -46,19 +48,31 @@ def main() -> int:
     namespace = os.getenv("ICEBERG_NAMESPACE", "fep_cold")
     table_name = os.getenv("ICEBERG_TABLE", "tx_log_cold")
 
-    catalog = load_catalog(
-        "seaweedfs",
-        **{
-            "type": "rest",
-            "uri": rest_uri,
-            "warehouse": warehouse,
-            "s3.endpoint": s3_endpoint,
-            "s3.access-key-id": s3_access,
-            "s3.secret-access-key": s3_secret,
-            "s3.region": s3_region,
-            "s3.path-style-access": "true",
-        },
-    )
+    props = {
+        "type": "rest",
+        "uri": rest_uri,
+        "warehouse": warehouse,
+        "s3.endpoint": s3_endpoint,
+        "s3.access-key-id": s3_access,
+        "s3.secret-access-key": s3_secret,
+        "s3.region": s3_region,
+        "s3.path-style-access": "true",
+    }
+    if auth_mode == "sigv4":
+        props.update(
+            {
+                "rest.sigv4-enabled": "true",
+                "rest.signing-name": signing_name,
+                "rest.signing-region": s3_region,
+                "client.access-key-id": s3_access,
+                "client.secret-access-key": s3_secret,
+                "client.region": s3_region,
+            }
+        )
+    elif auth_mode == "oauth2":
+        props["credential"] = f"{s3_access}:{s3_secret}"
+
+    catalog = load_catalog("seaweedfs", **props)
 
     table = catalog.load_table((namespace, table_name))
     snapshots = list(table.metadata.snapshots)
