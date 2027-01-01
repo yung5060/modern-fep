@@ -2,9 +2,12 @@ package com.modern.fep.tcp.server
 
 import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
+import com.modern.fep.tcp.protocol.CorrelationIdExtractor
+import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedPayloadHeartbeatProtocol
 import com.modern.fep.tcp.protocol.FramingStrategy
 import com.modern.fep.tcp.protocol.HeartbeatProtocol
+import com.modern.fep.txlog.FepTxLogPublisher
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -30,7 +33,9 @@ class FepTcpServerConfiguration {
         properties: FepTcpServerProperties,
         framingStrategyProvider: ObjectProvider<FramingStrategy>,
         heartbeatProtocolProvider: ObjectProvider<HeartbeatProtocol>,
+        correlationIdExtractorProvider: ObjectProvider<CorrelationIdExtractor>,
         metricsProvider: ObjectProvider<FepMetrics>,
+        txLogPublisherProvider: ObjectProvider<FepTxLogPublisher>,
     ): FepTcpServer {
         val framingStrategy = framingStrategyProvider.getIfAvailable {
             val framing = properties.framing
@@ -59,6 +64,8 @@ class FepTcpServerConfiguration {
             framingStrategy = framingStrategy,
             heartbeatProtocol = heartbeatProtocol,
             metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
+            correlationIdExtractor = correlationIdExtractorProvider.getIfAvailable { FixedOffsetCorrelationIdExtractor() },
+            txLogPublisher = txLogPublisherProvider.getIfAvailable { FepTxLogPublisher.NOOP },
         )
     }
 

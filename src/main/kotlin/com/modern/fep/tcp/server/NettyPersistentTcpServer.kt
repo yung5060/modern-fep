@@ -6,9 +6,14 @@ import com.modern.fep.tcp.client.awaitNetty
 import com.modern.fep.tcp.exception.FepConnectionClosedException
 import com.modern.fep.tcp.exception.FepNotConnectedException
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
+import com.modern.fep.tcp.protocol.CorrelationIdExtractor
+import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedPayloadHeartbeatProtocol
 import com.modern.fep.tcp.protocol.FramingStrategy
 import com.modern.fep.tcp.protocol.HeartbeatProtocol
+import com.modern.fep.txlog.FepTxLogDirection
+import com.modern.fep.txlog.FepTxLogEvent
+import com.modern.fep.txlog.FepTxLogPublisher
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.channel.Channel
 import io.netty.channel.ChannelHandlerContext
@@ -50,6 +55,8 @@ class NettyPersistentTcpServer(
     private val framingStrategy: FramingStrategy = AsciiLengthFieldFramingStrategy(),
     private val heartbeatProtocol: HeartbeatProtocol = FixedPayloadHeartbeatProtocol(),
     private val metrics: FepMetrics = FepMetrics.NOOP,
+    private val correlationIdExtractor: CorrelationIdExtractor = FixedOffsetCorrelationIdExtractor(),
+    private val txLogPublisher: FepTxLogPublisher = FepTxLogPublisher.NOOP,
     private val onHeartbeatAckSent: ((channelId: String) -> Unit)? = null,
     private val onIdleClientEvicted: ((channelId: String) -> Unit)? = null,
 ) : FepTcpServer {
@@ -148,6 +155,10 @@ class NettyPersistentTcpServer(
     }
 
     override suspend fun send(channelId: String, payload: ByteArray) {
+        send(channelId, payload, elapsedMs = null)
+    }
+
+    override suspend fun send(channelId: String, payload: ByteArray, elapsedMs: Long?) {
         if (_state.value != TcpServerState.RUNNING) {
             throw FepConnectionClosedException("FEP TCP server '${config.name}' is not running (state=${_state.value}).")
         }
@@ -160,6 +171,13 @@ class NettyPersistentTcpServer(
         try {
             channel.writeAndFlush(payload).awaitChannelFuture()
             metrics.recordTcpServerFrame(config.name, "outbound", FepMetrics.OUTCOME_SUCCESS)
+            publishTxLog(
+                direction = FepTxLogDirection.INBOUND_RES,
+                payload = payload,
+                guid = extractGuidOrNull(payload),
+                channelId = channelId,
+                elapsedMs = elapsedMs,
+            )
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
@@ -289,6 +307,33 @@ class NettyPersistentTcpServer(
         }
     }
 
+    private fun extractGuidOrNull(payload: ByteArray): String? =
+        runCatching { correlationIdExtractor.extract(payload) }.getOrNull()
+
+    private fun publishTxLog(
+        direction: FepTxLogDirection,
+        payload: ByteArray,
+        guid: String?,
+        channelId: String?,
+        elapsedMs: Long? = null,
+    ) {
+        if (txLogPublisher === FepTxLogPublisher.NOOP) return
+        runCatching {
+            txLogPublisher.publish(
+                FepTxLogEvent(
+                    direction = direction,
+                    payload = payload,
+                    guid = guid,
+                    channelId = channelId,
+                    eventTimeMs = System.currentTimeMillis(),
+                    elapsedMs = elapsedMs,
+                ),
+            )
+        }.onFailure { ex ->
+            logger.debug("[{}] TxLog publish error isolated (direction={}): {}", config.name, direction, ex.message)
+        }
+    }
+
     private inner class FepServerInboundHandler : SimpleChannelInboundHandler<ByteArray>() {
 
         override fun channelActive(ctx: ChannelHandlerContext) {
@@ -325,6 +370,12 @@ class NettyPersistentTcpServer(
             }
 
             metrics.recordTcpServerFrame(config.name, "inbound", FepMetrics.OUTCOME_SUCCESS)
+            publishTxLog(
+                direction = FepTxLogDirection.INBOUND_REQ,
+                payload = msg,
+                guid = extractGuidOrNull(msg),
+                channelId = channelId,
+            )
             val listener = inboundFrameListener.get()
             if (listener != null) {
                 listener(InboundTcpFrame(channelId = channelId, payload = msg))

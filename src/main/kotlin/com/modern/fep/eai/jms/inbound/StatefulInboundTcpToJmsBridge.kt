@@ -148,13 +148,18 @@ class StatefulInboundTcpToJmsBridge(
                 deferred.await()
             }
 
-            tcpServer.send(frame.channelId, responsePayload)
+            val durationNanos = System.nanoTime() - startedAt
+            tcpServer.send(
+                channelId = frame.channelId,
+                payload = responsePayload,
+                elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(durationNanos),
+            )
             _completedCount.incrementAndGet()
             metrics.recordEaiInboundMessage(
                 mode = FepMetrics.MODE_STATEFUL,
                 direction = "roundtrip",
                 outcome = FepMetrics.OUTCOME_SUCCESS,
-                durationNanos = System.nanoTime() - startedAt,
+                durationNanos = durationNanos,
             )
         } catch (ex: TimeoutCancellationException) {
             _timeoutCount.incrementAndGet()
@@ -172,7 +177,8 @@ class StatefulInboundTcpToJmsBridge(
             )
             val timeoutReply = timeoutResponseFactory?.createTimeoutResponse(frame.payload, correlationId)
             if (timeoutReply != null) {
-                runCatching { tcpServer.send(frame.channelId, timeoutReply) }
+                val timeoutElapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+                runCatching { tcpServer.send(frame.channelId, timeoutReply, elapsedMs = timeoutElapsedMs) }
                     .onFailure { sendEx ->
                         logger.warn(
                             "Failed to send timeout response to channelId={} (correlationId={}): {}",

@@ -194,6 +194,25 @@ class FepMetrics(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 비동기 거래 로그(TxLog) 메트릭
+    // -------------------------------------------------------------------------
+
+    fun bindTxLogBufferGauge(bufferedSupplier: () -> Int) {
+        Gauge.builder(METRIC_TXLOG_BUFFER_SIZE) { bufferedSupplier().toDouble() }
+            .description("Current number of transaction log events queued in the async bounded buffer")
+            .register(registry)
+    }
+
+    fun recordTxLog(direction: String, outcome: String) {
+        Counter.builder(METRIC_TXLOG_EVENTS)
+            .description("Total async transaction log events by direction and outcome (success/dropped/error)")
+            .tag(TAG_DIRECTION, direction)
+            .tag(TAG_OUTCOME, outcome)
+            .register(registry)
+            .increment()
+    }
+
     companion object {
         const val METRIC_TCP_CLIENT_CONNECTED = "fep.tcp.client.connected"
         const val METRIC_TCP_CLIENT_PENDING = "fep.tcp.client.pending.requests"
@@ -215,6 +234,9 @@ class FepMetrics(
         const val METRIC_EAI_INBOUND_PENDING = "fep.eai.inbound.pending.requests"
         const val METRIC_EAI_INBOUND_MESSAGES = "fep.eai.inbound.messages"
         const val METRIC_EAI_INBOUND_DURATION = "fep.eai.inbound.duration"
+
+        const val METRIC_TXLOG_BUFFER_SIZE = "fep.txlog.buffer.size"
+        const val METRIC_TXLOG_EVENTS = "fep.txlog.events"
 
         const val TAG_CLIENT = "client"
         const val TAG_SERVER = "server"

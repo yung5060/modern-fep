@@ -2,6 +2,7 @@ package com.modern.fep.tcp.client
 
 import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
+import com.modern.fep.txlog.FepTxLogPublisher
 import com.modern.fep.tcp.protocol.CorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import com.modern.fep.tcp.protocol.FixedPayloadHeartbeatProtocol
@@ -67,12 +68,14 @@ class FepTcpClientConfiguration {
         correlationIdExtractor: CorrelationIdExtractor,
         heartbeatProtocol: HeartbeatProtocol,
         metricsProvider: ObjectProvider<FepMetrics>,
+        txLogPublisherProvider: ObjectProvider<FepTxLogPublisher>,
     ): FepTcpClient = NettyPersistentTcpClient(
         config = properties.toClientConfig(),
         framingStrategy = framingStrategy,
         correlationIdExtractor = correlationIdExtractor,
         heartbeatProtocol = heartbeatProtocol,
         metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
+        txLogPublisher = txLogPublisherProvider.getIfAvailable { FepTxLogPublisher.NOOP },
     )
 
     @Bean

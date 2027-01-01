@@ -70,7 +70,15 @@
 
 ### 3-4. 관측성 및 Prometheus 메트릭 (`com.modern.fep.metrics`)
 - `FepMetrics` / `FepObservabilityConfiguration`: `/actuator/prometheus` 스크래핑 엔드포인트와 Spring Boot 4 `HealthIndicator`(`org.springframework.boot.health.contributor`) 등록
-- 노출 커스텀 메트릭: `fep_tcp_client_*` (연결상태, 대기건수, 요청수, 지연 히스토그램, 재연결, Heartbeat), `fep_tcp_server_*` (기동상태, 활성 VAN 세션 수, 송수신 프레임, Heartbeat ACK, 좀비 절단), `fep_eai_outbound_*`, `fep_eai_inbound_*`
+- 노출 커스텀 메트릭: `fep_tcp_client_*` (연결상태, 대기건수, 요청수, 지연 히스토그램, 재연결, Heartbeat), `fep_tcp_server_*` (기동상태, 활성 VAN 세션 수, 송수신 프레임, Heartbeat ACK, 좀비 절단), `fep_eai_outbound_*`, `fep_eai_inbound_*`, `fep_txlog_*` (버퍼 적재량, 발행·폐기·실패 건수)
+
+### 3-5. 비동기 거래 원문 로그 발행 (`com.modern.fep.txlog`, Step 1-B)
+- `FepTxLogEvent` / `FepTxLogDirection` (`OUTBOUND_REQ`, `OUTBOUND_RES`, `INBOUND_REQ`, `INBOUND_RES`) / `FepTxLogHeaders`
+- `FepTxLogProperties` (`fep.txlog.*`, 기본 `enabled=false`, 큐 `FEP.TX.LOG.ORIG.Q`, 버퍼 `4096`, 워커 `1`, TTL `10m`, `NON_PERSISTENT` 기본)
+- `AsyncJmsTxLogPublisher` / `JmsTxLogTransport` / `FepTxLogConfiguration`:
+  - Netty EventLoop 및 온라인 거래 스레드를 절대 블로킹하지 않는 유계 버퍼(`Channel.trySend`) 기반 비동기 발행 (포화 시 즉시 폐기, 브로커 장애 시 예외 격리)
+  - EUC-KR 원문 바이트를 문자열 변환·JSON·Base64·압축 없이 순수 `BytesMessage`로 원본 큐에 적재하고 최소 실행 메타데이터(`FEP_LOG_DIRECTION`, `FEP_LOG_GUID`, `FEP_LOG_CHANNEL_ID`, `FEP_LOG_EVENT_TIME_MS`, `FEP_LOG_ELAPSED_MS`, `FEP_LOG_PAYLOAD_SIZE`)만 JMS Property로 부착
+  - `NettyPersistentTcpClient` 및 `NettyPersistentTcpServer` 송수신 지점 후킹 (Heartbeat `PING`/`PONG` 자동 제외, `STATEFUL`/`STATELESS` 공통 지원)
 
 ---
 
@@ -113,7 +121,7 @@
    - `src/main/kotlin` 내 `Thread.sleep(...)` 및 `runBlocking` 호출 금지
    - Netty 4.1 Deprecated `NioEventLoopGroup` 사용 금지 (Netty 4.2 `MultiThreadIoEventLoopGroup(..., NioIoHandler.newFactory())` 사용)
    - 모든 프로덕션 파일은 `com.modern.fep` 하위 패키지 준수
-   - 기본 `application.properties`는 `fep.tcp.client.enabled=false`, `fep.eai.jms.enabled=false`, `fep.tcp.server.enabled=false`, `fep.eai.jms.inbound.enabled=false` 안전 기본값 유지
+   - 기본 `application.properties`는 `fep.tcp.client.enabled=false`, `fep.eai.jms.enabled=false`, `fep.tcp.server.enabled=false`, `fep.eai.jms.inbound.enabled=false`, `fep.txlog.enabled=false` 안전 기본값 유지
 3. **전체 테스트 및 패키징 검증 (`full` 모드)**:
    - 단위 테스트 + 아키텍처 가드 + 실제 Netty TCP 소켓 통합 테스트 + Embedded Artemis E2E 테스트 + `bootJar` 실행 JAR 패키징 통과
    - JUnit 결과 0건(실수로 테스트 스킵) 또는 실패·오류 1건 이상 시 Exit Code 비정상 종료

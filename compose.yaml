@@ -78,6 +78,10 @@ services:
       FEP_INBOUND_HOST: "0.0.0.0"
       FEP_INBOUND_PORT: 9100
       FEP_INBOUND_MODE: ${FEP_INBOUND_MODE:-STATELESS}
+      # 비동기 거래 원문 로그 발행 (Step 1-B: Custom FEP -> ActiveMQ FEP.TX.LOG.ORIG.Q)
+      FEP_TXLOG_ENABLED: ${FEP_TXLOG_ENABLED:-true}
+      FEP_TXLOG_QUEUE: ${FEP_TXLOG_QUEUE:-FEP.TX.LOG.ORIG.Q}
+      FEP_TXLOG_MESSAGE_TTL: ${FEP_TXLOG_MESSAGE_TTL:-10m}
     deploy:
       resources:
         limits:

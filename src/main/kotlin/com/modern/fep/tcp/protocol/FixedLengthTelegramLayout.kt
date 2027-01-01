@@ -97,6 +97,26 @@ object FixedLengthTelegramLayout {
     }
 
     /**
+     * 요청 원문 바이트의 `[24..)` EUC-KR 개별부를 단 1바이트도 건드리지 않고
+     * 공통부 응답코드(`[20..24)`)만 교체한 응답 전문 `ByteArray`를 생성한다.
+     */
+    fun buildResponse(requestPayload: ByteArray, responseCode: String): ByteArray {
+        require(requestPayload.size >= COMMON_HEADER_LENGTH) {
+            "Payload length ${requestPayload.size} is shorter than common header length $COMMON_HEADER_LENGTH"
+        }
+        val response = requestPayload.copyOf()
+        val codeBytes = encodeFixedBytes(
+            value = responseCode,
+            fixedLength = RESPONSE_CODE_LENGTH,
+            charset = StandardCharsets.US_ASCII,
+            padLeft = false,
+            padByte = ASCII_SPACE,
+        )
+        codeBytes.copyInto(response, RESPONSE_CODE_OFFSET)
+        return response
+    }
+
+    /**
      * 원문 `ByteArray`를 String 변환 없이 앞 24바이트 공통부만 안전하게 슬라이싱한다.
      * 24바이트 미만 짧은 전문이면 `null`을 반환한다.
      */

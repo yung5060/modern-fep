@@ -87,6 +87,10 @@ class FepArchitectureGuardTest {
             lines.contains("fep.eai.jms.inbound.enabled=false"),
             "application.properties must keep fep.eai.jms.inbound.enabled=false by default",
         )
+        assertTrue(
+            lines.contains("fep.txlog.enabled=false"),
+            "application.properties must keep fep.txlog.enabled=false by default",
+        )
     }
 
     private fun listMainKotlinFiles(): List<Path> {

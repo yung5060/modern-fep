@@ -44,6 +44,13 @@ interface FepTcpServer : AutoCloseable {
     suspend fun send(channelId: String, payload: ByteArray)
 
     /**
+     * 응답 전문 송신과 함께 STATEFUL 브리지가 측정한 거래 소요시간(ms)을 비동기 거래 로그 메타데이터로 전달한다.
+     */
+    suspend fun send(channelId: String, payload: ByteArray, elapsedMs: Long?) {
+        send(channelId, payload)
+    }
+
+    /**
      * 대외기관/VAN 소켓으로부터 비-Heartbeat 전문을 수신할 리스너를 등록한다.
      * Netty EventLoop 스레드에서 호출되므로 내부에서 블로킹 I/O를 수행하지 않고 별도 파이프라인으로 위임해야 한다.
      */

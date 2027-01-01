@@ -2,6 +2,9 @@ package com.modern.fep.tcp.client
 
 import com.modern.fep.metrics.FepMetrics
 import com.modern.fep.tcp.exception.FepConnectionClosedException
+import com.modern.fep.txlog.FepTxLogDirection
+import com.modern.fep.txlog.FepTxLogEvent
+import com.modern.fep.txlog.FepTxLogPublisher
 import com.modern.fep.tcp.exception.FepDuplicateCorrelationIdException
 import com.modern.fep.tcp.exception.FepNotConnectedException
 import com.modern.fep.tcp.exception.FepRequestTimeoutException
@@ -65,6 +68,7 @@ class NettyPersistentTcpClient(
     private val heartbeatProtocol: HeartbeatProtocol = FixedPayloadHeartbeatProtocol(),
     private val backoffPolicy: ExponentialBackoffPolicy = ExponentialBackoffPolicy(config.reconnect),
     private val metrics: FepMetrics = FepMetrics.NOOP,
+    private val txLogPublisher: FepTxLogPublisher = FepTxLogPublisher.NOOP,
     private val onHeartbeatSent: (() -> Unit)? = null,
     private val onHeartbeatReceived: (() -> Unit)? = null,
     private val onUnmatchedMessage: ((ByteArray) -> Unit)? = null,
@@ -180,8 +184,15 @@ class NettyPersistentTcpClient(
         }
 
         try {
+            val channelId = channel.id().asShortText()
             try {
                 channel.writeAndFlush(payload).awaitChannelFuture()
+                publishTxLog(
+                    direction = FepTxLogDirection.OUTBOUND_REQ,
+                    payload = payload,
+                    guid = correlationId,
+                    channelId = channelId,
+                )
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Throwable) {
@@ -201,11 +212,19 @@ class NettyPersistentTcpClient(
                 val response = withTimeout(effectiveTimeout) {
                     deferred.await()
                 }
+                val durationNanos = System.nanoTime() - startedAt
                 metrics.recordTcpClientRequest(
                     config.name,
                     FepMetrics.MODE_STATEFUL,
                     FepMetrics.OUTCOME_SUCCESS,
-                    System.nanoTime() - startedAt,
+                    durationNanos,
+                )
+                publishTxLog(
+                    direction = FepTxLogDirection.OUTBOUND_RES,
+                    payload = response,
+                    guid = correlationId,
+                    channelId = channelId,
+                    elapsedMs = TimeUnit.NANOSECONDS.toMillis(durationNanos),
                 )
                 response
             } catch (ex: TimeoutCancellationException) {
@@ -247,6 +266,12 @@ class NettyPersistentTcpClient(
         try {
             channel.writeAndFlush(payload).awaitChannelFuture()
             metrics.recordTcpClientRequest(config.name, FepMetrics.MODE_STATELESS, FepMetrics.OUTCOME_SUCCESS)
+            publishTxLog(
+                direction = FepTxLogDirection.OUTBOUND_REQ,
+                payload = payload,
+                guid = extractGuidOrNull(payload),
+                channelId = channel.id().asShortText(),
+            )
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Throwable) {
@@ -464,6 +489,33 @@ class NettyPersistentTcpClient(
         }
     }
 
+    private fun extractGuidOrNull(payload: ByteArray): String? =
+        runCatching { correlationIdExtractor.extract(payload) }.getOrNull()
+
+    private fun publishTxLog(
+        direction: FepTxLogDirection,
+        payload: ByteArray,
+        guid: String?,
+        channelId: String?,
+        elapsedMs: Long? = null,
+    ) {
+        if (txLogPublisher === FepTxLogPublisher.NOOP) return
+        runCatching {
+            txLogPublisher.publish(
+                FepTxLogEvent(
+                    direction = direction,
+                    payload = payload,
+                    guid = guid,
+                    channelId = channelId,
+                    eventTimeMs = System.currentTimeMillis(),
+                    elapsedMs = elapsedMs,
+                ),
+            )
+        }.onFailure { ex ->
+            logger.debug("[{}] TxLog publish error isolated (direction={}): {}", config.name, direction, ex.message)
+        }
+    }
+
     private inner class FepClientInboundHandler : SimpleChannelInboundHandler<ByteArray>() {
 
         override fun channelActive(ctx: ChannelHandlerContext) {
@@ -509,7 +561,7 @@ class NettyPersistentTcpClient(
                         msg.size,
                         ex.message,
                     )
-                    dispatchToInboundOrUnmatched(msg)
+                    dispatchToInboundOrUnmatched(ctx, msg, guid = null)
                     return
                 }
 
@@ -519,6 +571,16 @@ class NettyPersistentTcpClient(
             }
 
             // Stateless 수신 리스너가 등록되어 있으면 GUID 바인딩 없이 즉시 위임한다.
+            dispatchToInboundOrUnmatched(ctx, msg, guid = extractGuidOrNull(msg))
+        }
+
+        private fun dispatchToInboundOrUnmatched(ctx: ChannelHandlerContext, msg: ByteArray, guid: String?) {
+            publishTxLog(
+                direction = FepTxLogDirection.OUTBOUND_RES,
+                payload = msg,
+                guid = guid,
+                channelId = ctx.channel().id().asShortText(),
+            )
             val listener = inboundMessageListener.get()
             if (listener != null) {
                 listener(msg)
@@ -531,15 +593,6 @@ class NettyPersistentTcpClient(
                 msg.size,
             )
             onUnmatchedMessage?.invoke(msg)
-        }
-
-        private fun dispatchToInboundOrUnmatched(msg: ByteArray) {
-            val listener = inboundMessageListener.get()
-            if (listener != null) {
-                listener(msg)
-            } else {
-                onUnmatchedMessage?.invoke(msg)
-            }
         }
 
         override fun userEventTriggered(ctx: ChannelHandlerContext, evt: Any) {
