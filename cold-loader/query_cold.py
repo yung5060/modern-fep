@@ -14,7 +14,6 @@ import os
 import sys
 
 import duckdb
-from duckdb.typing import BIGINT, BLOB, INTEGER, VARCHAR
 from pyiceberg.catalog import load_catalog
 
 from schema import (
@@ -83,8 +82,8 @@ def main() -> int:
     con.register("tx_log_cold", arrow_data)
 
     # EUC-KR 바이트 오프셋 슬라이싱 UDF (Schema-on-Read)
-    con.create_function("euckr_slice", slice_euckr_bytes, [BLOB, INTEGER, INTEGER], VARCHAR)
-    con.create_function("euckr_amount", slice_amount, [BLOB], BIGINT)
+    con.create_function("euckr_slice", slice_euckr_bytes, ["BLOB", "INTEGER", "INTEGER"], "VARCHAR")
+    con.create_function("euckr_amount", slice_amount, ["BLOB"], "BIGINT")
 
     print("\n[1] DuckDB 집계 — 인터페이스 / 응답코드별 건수 및 평균 소요시간:")
     summary = con.sql(
