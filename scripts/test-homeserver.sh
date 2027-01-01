@@ -28,10 +28,12 @@ Scenarios:
   all                 전체 시나리오 순차 실행 (기본값)
   status              Mock 서버 / VAN / 내부 승인계 연결 상태 및 통계 조회
   outbound            당발 정상 거래 (Mock 승인계 -> Artemis -> FEP -> Mock 대외기관)
+  outbound-fixed      당발 EUC-KR 고정길이 전문 (한글 2B 바이트 오프셋 보존 검증)
   outbound-delay      당발 500ms 지연 시뮬레이션
   outbound-drop       당발 무응답 타임아웃 시뮬레이션 (STATELESS/STATEFUL 모두 호환)
   outbound-disconnect 당발 소켓 강제 단절 후 자동 재연결 및 거래 복구 확인
   inbound             타발 정상 승인 (Mock VAN -> FEP -> Artemis -> Mock 내부 승인계)
+  inbound-fixed       타발 EUC-KR 고정길이 승인 전문 (한글 2B 바이트 오프셋 보존 검증)
   inbound-delay       타발 내부 승인계 500ms 지연 시뮬레이션
   inbound-decline     타발 내부 승인계 거절(DECLINE) 시뮬레이션
   inbound-drop        타발 내부 승인계 무응답 타임아웃 시뮬레이션
@@ -109,6 +111,21 @@ run_outbound() {
   fi
 }
 
+run_outbound_fixed() {
+  echo ""
+  echo "=== [2-1] 당발 EUC-KR 고정길이 전문 (POST /api/core/outbound/send-fixed) ==="
+  http_post "/api/core/outbound/send-fixed" '{"interfaceId":"BANK_TRF","customerName":"홍길동","amount":50000,"memo":"신한카드 체크출금"}'
+  echo "HTTP $HTTP_STATUS: $HTTP_BODY"
+  if [ "$HTTP_STATUS" = "200" ] \
+    && printf '%s' "$HTTP_BODY" | grep -q '"responseCode":"0000"' \
+    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte44":"000000050000"' \
+    && printf '%s' "$HTTP_BODY" | grep -q '"customerName":"홍길동"'; then
+    pass "outbound-fixed" "당발 EUC-KR 고정길이 바이트 오프셋(44..56) 보존 확인"
+  else
+    fail "outbound-fixed" "당발 고정길이 응답 불일치 (HTTP $HTTP_STATUS)"
+  fi
+}
+
 run_outbound_delay() {
   echo ""
   echo "=== [3] 당발 지연(500ms) 시뮬레이션 ==="
@@ -178,6 +195,21 @@ run_inbound() {
     pass "inbound" "타발 승인 왕복 응답 정상 수신"
   else
     fail "inbound" "타발 응답 불일치 (HTTP $HTTP_STATUS)"
+  fi
+}
+
+run_inbound_fixed() {
+  echo ""
+  echo "=== [6-1] 타발 EUC-KR 고정길이 승인 전문 (POST /api/van/send-fixed) ==="
+  http_post "/api/van/send-fixed" '{"interfaceId":"CARD_AUT","customerName":"김신한","amount":15000,"memo":"편의점결제"}'
+  echo "HTTP $HTTP_STATUS: $HTTP_BODY"
+  if [ "$HTTP_STATUS" = "200" ] \
+    && printf '%s' "$HTTP_BODY" | grep -q '"responseCode":"0000"' \
+    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte44":"000000015000"' \
+    && printf '%s' "$HTTP_BODY" | grep -q '"customerName":"김신한"'; then
+    pass "inbound-fixed" "타발 EUC-KR 고정길이 바이트 오프셋(44..56) 보존 확인"
+  else
+    fail "inbound-fixed" "타발 고정길이 응답 불일치 (HTTP $HTTP_STATUS)"
   fi
 }
 
@@ -287,10 +319,12 @@ case "$SCENARIO" in
   all)
     run_status
     run_outbound
+    run_outbound_fixed
     run_outbound_delay
     run_outbound_drop
     run_outbound_disconnect
     run_inbound
+    run_inbound_fixed
     run_inbound_delay
     run_inbound_decline
     run_inbound_drop
@@ -298,10 +332,12 @@ case "$SCENARIO" in
     ;;
   status)              run_status ;;
   outbound)            run_outbound ;;
+  outbound-fixed)      run_outbound_fixed ;;
   outbound-delay)      run_outbound_delay ;;
   outbound-drop)       run_outbound_drop ;;
   outbound-disconnect) run_outbound_disconnect ;;
   inbound)             run_inbound ;;
+  inbound-fixed)       run_inbound_fixed ;;
   inbound-delay)       run_inbound_delay ;;
   inbound-decline)     run_inbound_decline ;;
   inbound-drop)        run_inbound_drop ;;

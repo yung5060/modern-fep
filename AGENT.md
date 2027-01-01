@@ -26,7 +26,7 @@
 ## 3. 확정된 TCP/IP 연결 유지형 아키텍처 (1차: 대외기관 접속용 TCP Client)
 
 - **패키지 구조**
-  - `com.modern.fep.tcp.protocol`: `FramingStrategy`(기본 `AsciiLengthFieldFramingStrategy` — 4바이트 ASCII 숫자 길이 헤더, 헤더 포함/미포함 설정 가능), `CorrelationIdExtractor`(기본 `FixedOffsetCorrelationIdExtractor`), `HeartbeatProtocol`(기본 `FixedPayloadHeartbeatProtocol`)
+  - `com.modern.fep.tcp.protocol`: `FramingStrategy`(기본 `AsciiLengthFieldFramingStrategy` — 4바이트 ASCII 숫자 길이 헤더, 헤더 포함/미포함 설정 가능), `CorrelationIdExtractor`(기본 `FixedOffsetCorrelationIdExtractor`), `HeartbeatProtocol`(기본 `FixedPayloadHeartbeatProtocol`), `FixedLengthTelegramLayout`(PoC EUC-KR 고정길이 24B 공통부 + 24B~ EUC-KR 개별부 레이아웃 규격: `[0..12) GUID`, `[12..20) INTERFACE_ID`, `[20..24) RESPONSE_CODE`, `[24..44) CUSTOMER_NAME(EUC-KR 20B)`, `[44..56) AMOUNT(12B)`, `[56..) MEMO(EUC-KR)`)
   - `com.modern.fep.tcp.exception`: `FepTcpException` 계층 (`FepNotConnectedException`, `FepConnectionClosedException`, `FepRequestTimeoutException`, `FepDuplicateCorrelationIdException`, `FepFrameException`)
   - `com.modern.fep.tcp.client`: `FepTcpClient`, `NettyPersistentTcpClient`(Netty 4.2 `MultiThreadIoEventLoopGroup` + `NioIoHandler` + Kotlin Coroutines), `PendingRequestRegistry`, `ExponentialBackoffPolicy`, `ConnectionState`, `FepTcpClientProperties`, `FepTcpClientConfiguration`
 - **통신 및 동시성 모델**
@@ -63,7 +63,7 @@
   - `MockExternalTcpServer` (포트 `9000`): `modern-fep` 당발 TCP Client 접속 수용, `PING`/`PONG` Heartbeat, 전문 본문 기반 시뮬레이션(`DELAY:<ms>:`, `DROP`, `DISCONNECT`) 지원
   - `MockVanTcpClient` (대상 `modern-fep:9100`): 타발 TCP Server에 상시 연결하여 VAN 승인 요청 송신
   - `MockCoreApprovalSimulator` (`mock.institution.core-simulator.enabled=true`): 타발 `FEP.INBOUND.REQ.Q`를 소비해 `FEP_SOURCE_CHANNEL_ID`와 `JMSCorrelationID`를 유지하며 `FEP.INBOUND.RES.Q`로 자동 승인/지연(`DELAY:<ms>:`)/거절(`DECLINE`)/무응답(`DROP`) 회신, 및 당발 테스트 발행(`FEP.OUTBOUND.REQ.Q` → `FEP.OUTBOUND.RES.Q` 수신) 지원
-  - `MockControlController` (포트 `8090`): `GET /api/status`, `POST /api/server/config`, `POST /api/server/disconnect-all`, `POST /api/core/config`, `POST /api/core/outbound/send`, `POST /api/van/send`
+  - `MockControlController` (포트 `8090`): `GET /api/status`, `POST /api/server/config`, `POST /api/server/disconnect-all`, `POST /api/core/config`, `POST /api/core/outbound/send`, `POST /api/core/outbound/send-fixed`, `POST /api/van/send`, `POST /api/van/send-fixed`
 - **컨테이너 및 홈서버 배포**
   - `Dockerfile` (`modern-fep`), `mock-institution/Dockerfile`, `compose.yaml`, `.env.example`, `application-homeserver.properties`
   - 홈서버 기존 `activemq-artemis(61616)` 컨테이너와 연동해 `docker compose up -d --build`로 동시 기동

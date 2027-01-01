@@ -51,6 +51,15 @@ data class CoreOutboundSendRequest(
     val timeoutMs: Long? = null,
 )
 
+data class FixedTelegramSendRequest(
+    val txId: String? = null,
+    val interfaceId: String = "CARD_AUT",
+    val customerName: String = "홍길동",
+    val amount: Long = 50_000L,
+    val memo: String = "",
+    val timeoutMs: Long? = null,
+)
+
 data class ApiErrorResponse(
     val error: String,
     val message: String,
@@ -130,6 +139,28 @@ class MockControlController(
         }
     }
 
+    @PostMapping("/core/outbound/send-fixed")
+    suspend fun sendOutboundFixedFromCore(@RequestBody request: FixedTelegramSendRequest): ResponseEntity<Any> {
+        val simulator = coreSimulatorProvider.ifAvailable
+            ?: return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiErrorResponse("CORE_SIMULATOR_DISABLED", "Mock core approval simulator is disabled."))
+        return try {
+            ResponseEntity.ok(
+                simulator.sendOutboundFixedRequest(
+                    txId = request.txId,
+                    interfaceId = request.interfaceId,
+                    customerName = request.customerName,
+                    amount = request.amount,
+                    memo = request.memo,
+                    timeoutMs = request.timeoutMs,
+                ),
+            )
+        } catch (ex: CoreOutboundTimeoutException) {
+            ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
+                .body(ApiErrorResponse("TIMEOUT", ex.message ?: "Outbound fixed JMS request timed out"))
+        }
+    }
+
     @PostMapping("/van/send")
     suspend fun sendFromVan(@RequestBody request: VanSendRequest): ResponseEntity<Any> = try {
         val result: VanSendResult = vanTcpClient.send(
@@ -144,5 +175,25 @@ class MockControlController(
     } catch (ex: VanRequestTimeoutException) {
         ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
             .body(ApiErrorResponse("TIMEOUT", ex.message ?: "VAN request timed out"))
+    }
+
+    @PostMapping("/van/send-fixed")
+    suspend fun sendFixedFromVan(@RequestBody request: FixedTelegramSendRequest): ResponseEntity<Any> = try {
+        ResponseEntity.ok(
+            vanTcpClient.sendFixed(
+                txId = request.txId,
+                interfaceId = request.interfaceId,
+                customerName = request.customerName,
+                amount = request.amount,
+                memo = request.memo,
+                timeoutMs = request.timeoutMs,
+            ),
+        )
+    } catch (ex: VanNotConnectedException) {
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+            .body(ApiErrorResponse("NOT_CONNECTED", ex.message ?: "VAN client is not connected"))
+    } catch (ex: VanRequestTimeoutException) {
+        ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
+            .body(ApiErrorResponse("TIMEOUT", ex.message ?: "VAN fixed request timed out"))
     }
 }

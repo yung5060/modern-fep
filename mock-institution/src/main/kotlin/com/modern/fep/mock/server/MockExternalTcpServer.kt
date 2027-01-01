@@ -1,5 +1,6 @@
 package com.modern.fep.mock.server
 
+import com.modern.fep.mock.codec.FixedLengthEucKrTelegram
 import com.modern.fep.mock.codec.MockAsciiLengthFrameDecoder
 import com.modern.fep.mock.codec.MockAsciiLengthFrameEncoder
 import com.modern.fep.mock.config.MockInstitutionProperties
@@ -226,6 +227,52 @@ class MockExternalTcpServer(
             }
 
             receivedRequests.incrementAndGet()
+
+            // PoC EUC-KR 고정길이 전문([20..24) == "REQ ")인 경우 바이트 원형 그대로 보존하여 응답한다.
+            if (FixedLengthEucKrTelegram.isFixedLengthRequest(msg)) {
+                val txId = FixedLengthEucKrTelegram.extractGuid(msg)
+                val memo = FixedLengthEucKrTelegram.extractMemo(msg)
+                logger.debug(
+                    "MockExternalTcpServer received fixed EUC-KR telegram on channelId={} (txId='{}', bytes={}).",
+                    channelId,
+                    txId,
+                    msg.size,
+                )
+                when {
+                    memo.startsWith("DROP") -> {
+                        droppedRequests.incrementAndGet()
+                        logger.info("Simulating DROP for fixed txId='{}' on channelId={}.", txId, channelId)
+                    }
+
+                    memo.startsWith("DISCONNECT") -> {
+                        forcedDisconnects.incrementAndGet()
+                        logger.info("Simulating DISCONNECT for fixed txId='{}' on channelId={}.", txId, channelId)
+                        ctx.close()
+                    }
+
+                    memo.startsWith("DELAY:") -> {
+                        val parts = memo.split(":", limit = 3)
+                        val delayMs = parts.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: defaultDelayMs.get()
+                        val innerMemo = parts.getOrNull(2) ?: ""
+                        val replyBytes = FixedLengthEucKrTelegram.buildResponse(
+                            requestPayload = msg,
+                            responseCode = FixedLengthEucKrTelegram.CODE_SUCCESS,
+                            memoOverride = innerMemo,
+                        )
+                        scheduleReply(ctx, replyBytes, delayMs)
+                    }
+
+                    else -> {
+                        val replyBytes = FixedLengthEucKrTelegram.buildResponse(
+                            requestPayload = msg,
+                            responseCode = FixedLengthEucKrTelegram.CODE_SUCCESS,
+                        )
+                        scheduleReply(ctx, replyBytes, defaultDelayMs.get())
+                    }
+                }
+                return
+            }
+
             val text = String(msg, StandardCharsets.UTF_8)
             val txId = if (text.length >= 12) text.substring(0, 12) else ""
             val body = if (text.length >= 12) text.substring(12) else text

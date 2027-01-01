@@ -1,5 +1,6 @@
 package com.modern.fep.mock.van
 
+import com.modern.fep.mock.codec.FixedLengthEucKrTelegram
 import com.modern.fep.mock.codec.MockAsciiLengthFrameDecoder
 import com.modern.fep.mock.codec.MockAsciiLengthFrameEncoder
 import com.modern.fep.mock.config.MockInstitutionProperties
@@ -58,6 +59,14 @@ data class VanSendResult(
     val txId: String,
     val request: String,
     val response: String,
+    val elapsedMs: Long,
+)
+
+data class VanFixedSendResult(
+    val txId: String,
+    val requestBytes: Int,
+    val responseBytes: Int,
+    val decoded: FixedLengthEucKrTelegram.DecodedFixedTelegram?,
     val elapsedMs: Long,
 )
 
@@ -139,6 +148,53 @@ class MockVanTcpClient(
         val resolvedTxId = resolveTxId(txId)
         val requestText = resolvedTxId + body
         val payload = requestText.toByteArray(StandardCharsets.UTF_8)
+        val (responseBytes, elapsedMs) = sendRaw(channel, resolvedTxId, payload, timeoutMs)
+        return VanSendResult(
+            txId = resolvedTxId,
+            request = requestText,
+            response = String(responseBytes, StandardCharsets.UTF_8),
+            elapsedMs = elapsedMs,
+        )
+    }
+
+    suspend fun sendFixed(
+        txId: String?,
+        interfaceId: String,
+        customerName: String,
+        amount: Long,
+        memo: String = "",
+        timeoutMs: Long? = null,
+    ): VanFixedSendResult {
+        val channel = activeChannel.get()?.takeIf { it.isActive }
+            ?: throw VanNotConnectedException(
+                "MockVanTcpClient is not connected to ${properties.vanClient.host}:${properties.vanClient.port}",
+            )
+
+        val resolvedTxId = resolveTxId(txId)
+        val payload = FixedLengthEucKrTelegram.encode(
+            guid = resolvedTxId,
+            interfaceId = interfaceId,
+            responseCode = FixedLengthEucKrTelegram.CODE_REQUEST,
+            customerName = customerName,
+            amount = amount,
+            memo = memo,
+        )
+        val (responseBytes, elapsedMs) = sendRaw(channel, resolvedTxId, payload, timeoutMs)
+        return VanFixedSendResult(
+            txId = resolvedTxId,
+            requestBytes = payload.size,
+            responseBytes = responseBytes.size,
+            decoded = FixedLengthEucKrTelegram.decodeOrNull(responseBytes),
+            elapsedMs = elapsedMs,
+        )
+    }
+
+    private suspend fun sendRaw(
+        channel: Channel,
+        resolvedTxId: String,
+        payload: ByteArray,
+        timeoutMs: Long?,
+    ): Pair<ByteArray, Long> {
         val effectiveTimeoutMs = timeoutMs ?: properties.vanClient.requestTimeout.toMillis()
 
         val deferred = CompletableDeferred<ByteArray>()
@@ -160,12 +216,7 @@ class MockVanTcpClient(
             }
 
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-            return VanSendResult(
-                txId = resolvedTxId,
-                request = requestText,
-                response = String(responseBytes, StandardCharsets.UTF_8),
-                elapsedMs = elapsedMs,
-            )
+            return responseBytes to elapsedMs
         } finally {
             pending.remove(resolvedTxId, deferred)
         }
@@ -301,9 +352,8 @@ class MockVanTcpClient(
             }
 
             receivedResponses.incrementAndGet()
-            val text = String(msg, StandardCharsets.UTF_8)
-            if (text.length >= 12) {
-                val txId = text.substring(0, 12)
+            if (msg.size >= FixedLengthEucKrTelegram.GUID_LENGTH) {
+                val txId = FixedLengthEucKrTelegram.extractGuid(msg)
                 pending.remove(txId)?.complete(msg)
             }
         }

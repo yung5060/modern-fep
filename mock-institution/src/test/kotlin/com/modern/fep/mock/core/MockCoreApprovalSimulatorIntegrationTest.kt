@@ -1,6 +1,8 @@
 package com.modern.fep.mock.core
 
+import com.modern.fep.mock.codec.FixedLengthEucKrTelegram
 import com.modern.fep.mock.web.CoreOutboundSendRequest
+import com.modern.fep.mock.web.FixedTelegramSendRequest
 import com.modern.fep.mock.web.UpdateCoreConfigRequest
 import jakarta.jms.BytesMessage
 import jakarta.jms.ConnectionFactory
@@ -135,6 +137,102 @@ class MockCoreApprovalSimulatorIntegrationTest {
                 .expectStatus().isEqualTo(504)
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("TIMEOUT")
+        }
+    }
+
+    @Test
+    fun `EUC-KR 고정길이 전문의 타발 승인-거절 처리와 POST api-core-outbound-send-fixed가 바이트 오프셋을 보존한다`() {
+        runBlocking {
+            val jms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
+
+            // 1) 타발 EUC-KR 고정길이 정상 승인 -> 0000 응답 및 한글 바이트 원형 보존
+            val reqOk = FixedLengthEucKrTelegram.encode(
+                guid = "FX0000000101",
+                interfaceId = "CARD_AUT",
+                customerName = "홍길동",
+                amount = 32_500L,
+                memo = "편의점결제",
+            )
+            jms.send("FEP.INBOUND.REQ.Q") { session ->
+                session.createBytesMessage().apply {
+                    jmsCorrelationID = "FX0000000101"
+                    setStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID, "ch-fixed-1")
+                    writeBytes(reqOk)
+                }
+            }
+            val resOkMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'FX0000000101'") as BytesMessage
+            val resOkBytes = ByteArray(resOkMsg.bodyLength.toInt()).also { resOkMsg.readBytes(it) }
+            val decodedOk = FixedLengthEucKrTelegram.decodeOrNull(resOkBytes)
+            assertNotNull(decodedOk)
+            assertEquals("0000", decodedOk!!.responseCode)
+            assertEquals("홍길동", decodedOk.customerName)
+            assertEquals("000000032500", decodedOk.amountAtByte44)
+            assertEquals("편의점결제", decodedOk.memo)
+
+            // 2) 타발 EUC-KR 고정길이 거절(DECLINE) -> 9001 응답
+            val reqDecline = FixedLengthEucKrTelegram.encode(
+                guid = "FX0000000102",
+                interfaceId = "CARD_AUT",
+                customerName = "이영희",
+                amount = 999_000L,
+                memo = "DECLINE:한도초과",
+            )
+            jms.send("FEP.INBOUND.REQ.Q") { session ->
+                session.createBytesMessage().apply {
+                    jmsCorrelationID = "FX0000000102"
+                    setStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID, "ch-fixed-2")
+                    writeBytes(reqDecline)
+                }
+            }
+            val resDeclineMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'FX0000000102'") as BytesMessage
+            val resDeclineBytes = ByteArray(resDeclineMsg.bodyLength.toInt()).also { resDeclineMsg.readBytes(it) }
+            val decodedDecline = FixedLengthEucKrTelegram.decodeOrNull(resDeclineBytes)
+            assertEquals("9001", decodedDecline?.responseCode)
+            assertEquals("이영희", decodedDecline?.customerName)
+
+            // 3) POST /api/core/outbound/send-fixed 검증
+            val webClient = WebTestClient.bindToApplicationContext(applicationContext).build()
+            val fepEcho = launch(Dispatchers.IO) {
+                val workerJms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
+                val inbound = workerJms.receive("FEP.OUTBOUND.REQ.Q") as? BytesMessage ?: return@launch
+                val corrId = inbound.jmsCorrelationID
+                val reqBytes = ByteArray(inbound.bodyLength.toInt()).also { inbound.readBytes(it) }
+                val resBytes = FixedLengthEucKrTelegram.buildResponse(reqBytes, FixedLengthEucKrTelegram.CODE_SUCCESS)
+                workerJms.send("FEP.OUTBOUND.RES.Q") { session ->
+                    session.createBytesMessage().apply {
+                        jmsCorrelationID = corrId
+                        setStringProperty("FEP_STATUS", "OK")
+                        writeBytes(resBytes)
+                    }
+                }
+            }
+
+            webClient.post()
+                .uri("/api/core/outbound/send-fixed")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(
+                    FixedTelegramSendRequest(
+                        txId = "OB0000000199",
+                        interfaceId = "BANK_TRF",
+                        customerName = "김신한",
+                        amount = 75_000L,
+                        memo = "체크계좌출금",
+                        timeoutMs = 3000,
+                    ),
+                )
+                .exchange()
+                .expectStatus().isOk
+                .expectBody()
+                .jsonPath("$.txId").isEqualTo("OB0000000199")
+                .jsonPath("$.fepStatus").isEqualTo("OK")
+                .jsonPath("$.decoded.responseCode").isEqualTo("0000")
+                .jsonPath("$.decoded.interfaceId").isEqualTo("BANK_TRF")
+                .jsonPath("$.decoded.customerName").isEqualTo("김신한")
+                .jsonPath("$.decoded.amount").isEqualTo(75_000)
+                .jsonPath("$.decoded.amountAtByte44").isEqualTo("000000075000")
+                .jsonPath("$.decoded.memo").isEqualTo("체크계좌출금")
+
+            fepEcho.join()
         }
     }
 

@@ -221,6 +221,9 @@ chmod +x ./scripts/test-homeserver.sh
     - targets: ["host.docker.internal:8080"] # 또는 ["oksusu-swamp:8080"]
 ```
 
+### Grafana 대시보드 Import
+- [monitoring/grafana/modern-fep-dashboard.json](monitoring/grafana/modern-fep-dashboard.json) 파일을 Grafana UI(**Dashboards → New → Import → Upload / Paste JSON**)로 바로 가져와 당발·타발 TPS, 회선 상태, 재연결, Heartbeat, 지연시간(P50/P95/P99), JVM 리소스를 실시간 모니터링할 수 있습니다.
+
 ---
 
 ## 주요 설정 파일

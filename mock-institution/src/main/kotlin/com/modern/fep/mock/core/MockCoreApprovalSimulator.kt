@@ -1,5 +1,6 @@
 package com.modern.fep.mock.core
 
+import com.modern.fep.mock.codec.FixedLengthEucKrTelegram
 import com.modern.fep.mock.config.MockInstitutionProperties
 import jakarta.annotation.PreDestroy
 import jakarta.jms.BytesMessage
@@ -46,6 +47,17 @@ data class CoreOutboundSendResult(
     val txId: String,
     val request: String,
     val response: String,
+    val fepStatus: String?,
+    val fepErrorCode: String?,
+    val fepErrorMessage: String?,
+    val elapsedMs: Long,
+)
+
+data class CoreOutboundFixedSendResult(
+    val txId: String,
+    val requestBytes: Int,
+    val responseBytes: Int,
+    val decoded: FixedLengthEucKrTelegram.DecodedFixedTelegram?,
     val fepStatus: String?,
     val fepErrorCode: String?,
     val fepErrorMessage: String?,
@@ -100,6 +112,54 @@ class MockCoreApprovalSimulator(
         val payload = extractPayload(message)
 
         receivedRequests.incrementAndGet()
+
+        // PoC EUC-KR 고정길이 전문([20..24) == "REQ ")이면 원문 바이트를 보존한 채 응답코드만 갱신한다.
+        if (FixedLengthEucKrTelegram.isFixedLengthRequest(payload)) {
+            val txId = FixedLengthEucKrTelegram.extractGuid(payload)
+            val memo = FixedLengthEucKrTelegram.extractMemo(payload)
+            logger.debug(
+                "MockCoreApprovalSimulator received fixed EUC-KR request (txId='{}', channelId='{}', bytes={}).",
+                txId,
+                sourceChannelId,
+                payload.size,
+            )
+            if (memo.startsWith("DROP")) {
+                droppedRequests.incrementAndGet()
+                logger.info("MockCoreApprovalSimulator simulating DROP for fixed txId='{}'.", txId)
+                return
+            }
+
+            val (replyDelayMs, responseBytes) = when {
+                memo.startsWith("DELAY:") -> {
+                    val parts = memo.split(":", limit = 3)
+                    val parsedDelay = parts.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: defaultDelayMs.get()
+                    val innerMemo = parts.getOrNull(2) ?: ""
+                    parsedDelay to FixedLengthEucKrTelegram.buildResponse(
+                        requestPayload = payload,
+                        responseCode = FixedLengthEucKrTelegram.CODE_SUCCESS,
+                        memoOverride = innerMemo,
+                    )
+                }
+
+                memo.startsWith("DECLINE") -> {
+                    defaultDelayMs.get() to FixedLengthEucKrTelegram.buildResponse(
+                        requestPayload = payload,
+                        responseCode = FixedLengthEucKrTelegram.CODE_DECLINED,
+                    )
+                }
+
+                else -> {
+                    defaultDelayMs.get() to FixedLengthEucKrTelegram.buildResponse(
+                        requestPayload = payload,
+                        responseCode = FixedLengthEucKrTelegram.CODE_SUCCESS,
+                    )
+                }
+            }
+
+            launchReply(replyDelayMs, correlationId, sourceChannelId, txId, responseBytes)
+            return
+        }
+
         val text = String(payload, StandardCharsets.UTF_8)
         val txId = if (text.length >= 12) text.substring(0, 12) else ""
         val body = if (text.length >= 12) text.substring(12) else text
@@ -135,7 +195,16 @@ class MockCoreApprovalSimulator(
         }
 
         val responseBytes = responseText.toByteArray(StandardCharsets.UTF_8)
+        launchReply(replyDelayMs, correlationId, sourceChannelId, txId, responseBytes)
+    }
 
+    private fun launchReply(
+        replyDelayMs: Long,
+        correlationId: String?,
+        sourceChannelId: String?,
+        txId: String,
+        responseBytes: ByteArray,
+    ) {
         simulatorScope.launch {
             try {
                 if (replyDelayMs > 0L) {
@@ -154,11 +223,11 @@ class MockCoreApprovalSimulator(
                 }
                 sentResponses.incrementAndGet()
                 logger.debug(
-                    "MockCoreApprovalSimulator replied to {} (txId='{}', channelId='{}'): '{}'",
+                    "MockCoreApprovalSimulator replied to {} (txId='{}', channelId='{}', bytes={}).",
                     properties.responseQueue,
                     txId,
                     sourceChannelId,
-                    responseText,
+                    responseBytes.size,
                 )
             } catch (ex: CancellationException) {
                 throw ex
@@ -218,6 +287,67 @@ class MockCoreApprovalSimulator(
             txId = resolvedTxId,
             request = requestText,
             response = responseText,
+            fepStatus = fepStatus,
+            fepErrorCode = fepErrorCode,
+            fepErrorMessage = fepErrorMessage,
+            elapsedMs = elapsedMs,
+        )
+    }
+
+    /**
+     * PoC EUC-KR 고정길이 전문(`ByteArray`)을 `FEP.OUTBOUND.REQ.Q`로 발행하고
+     * `FEP.OUTBOUND.RES.Q` 응답을 바이트 원형 그대로 수신·판독한다.
+     */
+    suspend fun sendOutboundFixedRequest(
+        txId: String?,
+        interfaceId: String,
+        customerName: String,
+        amount: Long,
+        memo: String = "",
+        timeoutMs: Long? = null,
+    ): CoreOutboundFixedSendResult = withContext(Dispatchers.IO) {
+        val resolvedTxId = resolveOutboundTxId(txId)
+        val requestBytes = FixedLengthEucKrTelegram.encode(
+            guid = resolvedTxId,
+            interfaceId = interfaceId,
+            responseCode = FixedLengthEucKrTelegram.CODE_REQUEST,
+            customerName = customerName,
+            amount = amount,
+            memo = memo,
+        )
+        val effectiveTimeoutMs = (timeoutMs ?: properties.outboundDefaultTimeoutMs).coerceAtLeast(100L)
+
+        val startedAt = System.nanoTime()
+        jmsTemplate.send(properties.outboundRequestQueue) { session ->
+            session.createBytesMessage().apply {
+                jmsCorrelationID = resolvedTxId
+                writeBytes(requestBytes)
+            }
+        }
+        outboundSentRequests.incrementAndGet()
+
+        val receiverTemplate = JmsTemplate(connectionFactory).apply {
+            receiveTimeout = effectiveTimeoutMs
+        }
+        val reply = receiverTemplate.receiveSelected(
+            properties.outboundResponseQueue,
+            "JMSCorrelationID = '$resolvedTxId'",
+        ) ?: throw CoreOutboundTimeoutException(
+            "Outbound fixed JMS request timed out after ${effectiveTimeoutMs}ms waiting on ${properties.outboundResponseQueue} (txId=$resolvedTxId)",
+        )
+
+        outboundReceivedResponses.incrementAndGet()
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        val responseBytes = extractPayload(reply)
+        val fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull()
+        val fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull()
+        val fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull()
+
+        CoreOutboundFixedSendResult(
+            txId = resolvedTxId,
+            requestBytes = requestBytes.size,
+            responseBytes = responseBytes.size,
+            decoded = FixedLengthEucKrTelegram.decodeOrNull(responseBytes),
             fepStatus = fepStatus,
             fepErrorCode = fepErrorCode,
             fepErrorMessage = fepErrorMessage,
