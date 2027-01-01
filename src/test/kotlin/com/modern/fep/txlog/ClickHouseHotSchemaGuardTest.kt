@@ -44,6 +44,14 @@ class ClickHouseHotSchemaGuardTest {
             "max_server_memory_usage must stay within 1.5GB container budget, actual=$maxServerMemory",
         )
 
+        val bgPoolSize = doc.getElementsByTagName("background_pool_size").item(0).textContent.trim().toInt()
+        val mutationFreeEntries = doc.getElementsByTagName("number_of_free_entries_in_pool_to_execute_mutation")
+            .item(0).textContent.trim().toInt()
+        assertTrue(
+            mutationFreeEntries < bgPoolSize * 2,
+            "number_of_free_entries_in_pool_to_execute_mutation ($mutationFreeEntries) must be < background_pool_size*2 (${bgPoolSize * 2})",
+        )
+
         val disabledLogs = listOf("trace_log", "metric_log", "asynchronous_metric_log", "query_thread_log")
         for (tag in disabledLogs) {
             val node = doc.getElementsByTagName(tag).item(0) as? Element

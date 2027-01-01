@@ -42,7 +42,7 @@ ch_query "SELECT event_time, direction, guid, interface_id, response_code, elaps
 
 echo ""
 echo "[5] 원문 저장 압축률 확인 (ZSTD(3) on raw_payload):"
-ch_query "SELECT column, formatReadableSize(data_uncompressed_bytes) AS raw_size, formatReadableSize(data_compressed_bytes) AS compressed_size, round(data_uncompressed_bytes / nullIf(data_compressed_bytes, 0), 2) AS ratio FROM system.columns WHERE database = 'fep_logs' AND table = 'tx_log_hot' AND column = 'raw_payload' FORMAT PrettyCompact"
+ch_query "SELECT name AS column, formatReadableSize(data_uncompressed_bytes) AS raw_size, formatReadableSize(data_compressed_bytes) AS compressed_size, round(data_uncompressed_bytes / nullIf(data_compressed_bytes, 0), 2) AS ratio FROM system.columns WHERE database = 'fep_logs' AND table = 'tx_log_hot' AND name = 'raw_payload' FORMAT PrettyCompact"
 
 echo ""
 echo "ClickHouse Hot 검증 완료."
