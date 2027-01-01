@@ -1,0 +1,551 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "ClickHouse Hot 영역(fep_logs) 기반 통합 거래 로그 검색 (EUC-KR 바이트 오프셋 Schema-on-Read) 및 TPS/응답시간 모니터링",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "통합 거래 로그 요약 KPI (ClickHouse Hot)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT count() AS total_logs\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "조회 기간 총 로그 건수",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT countIf(endsWith(direction, '_RES')) AS completed_tx\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "응답 완료 건수 (RES)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 95 },
+              { "color": "green", "value": 99 }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "id": 3,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT round(if(countIf(endsWith(direction, '_RES')) = 0, 100.0, 100.0 * countIf(endsWith(direction, '_RES') AND response_code = '0000') / countIf(endsWith(direction, '_RES'))), 2) AS success_rate\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "정상 응답률 (0000)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 10 }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT countIf(endsWith(direction, '_RES') AND response_code NOT IN ('0000', 'REQ', '')) AS error_or_decline\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "거절 / 오류 응답 건수",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 200 },
+              { "color": "red", "value": 1000 }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT round(if(isNaN(avgIf(elapsed_ms, elapsed_ms >= 0)), 0, avgIf(elapsed_ms, elapsed_ms >= 0)), 1) AS avg_elapsed_ms\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "평균 응답시간",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 500 },
+              { "color": "red", "value": 2000 }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT round(if(isNaN(quantileIf(0.95)(elapsed_ms, elapsed_ms >= 0)), 0, quantileIf(0.95)(elapsed_ms, elapsed_ms >= 0)), 1) AS p95_elapsed_ms\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)",
+          "refId": "A"
+        }
+      ],
+      "title": "P95 응답시간",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "id": 101,
+      "title": "거래량(TPS) 및 응답시간 추이",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "bars", "fillOpacity": 60, "lineWidth": 1, "stacking": { "group": "A", "mode": "normal" } },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "id": 10,
+      "options": {
+        "legend": { "calcs": ["sum", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  $__timeInterval(event_time) AS time,\n  direction,\n  count() AS tx_count\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY time, direction\nORDER BY time ASC",
+          "refId": "A"
+        }
+      ],
+      "title": "방향별 거래 로그 유입량 추이",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineInterpolation": "smooth", "lineWidth": 2 },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "id": 11,
+      "options": {
+        "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  $__timeInterval(event_time) AS time,\n  round(quantileIf(0.50)(elapsed_ms, elapsed_ms >= 0), 1) AS p50_ms,\n  round(quantileIf(0.95)(elapsed_ms, elapsed_ms >= 0), 1) AS p95_ms,\n  round(quantileIf(0.99)(elapsed_ms, elapsed_ms >= 0), 1) AS p99_ms\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND elapsed_ms >= 0\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY time\nORDER BY time ASC",
+          "refId": "A"
+        }
+      ],
+      "title": "응답시간 분위수 추이 (P50 / P95 / P99)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 },
+      "id": 102,
+      "title": "인터페이스 · 응답코드별 통계",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "filterable": true }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "response_code" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0000": { "color": "green", "text": "0000 (정상)" },
+                      "9001": { "color": "orange", "text": "9001 (거절)" },
+                      "9999": { "color": "red", "text": "9999 (타임아웃)" },
+                      "REQ": { "color": "blue", "text": "REQ (요청)" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 16, "x": 0, "y": 15 },
+      "id": 20,
+      "options": {
+        "showHeader": true,
+        "sortBy": [{ "desc": true, "displayName": "cnt" }]
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  interface_id,\n  direction,\n  response_code,\n  count() AS cnt,\n  round(avgIf(elapsed_ms, elapsed_ms >= 0), 1) AS avg_ms,\n  round(quantileIf(0.95)(elapsed_ms, elapsed_ms >= 0), 1) AS p95_ms,\n  maxIf(elapsed_ms, elapsed_ms >= 0) AS max_ms\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY interface_id, direction, response_code\nORDER BY cnt DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "인터페이스 × 응답코드별 처리 현황",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 15 },
+      "id": 21,
+      "options": {
+        "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] },
+        "pieType": "donut",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  response_code,\n  count() AS cnt\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND endsWith(direction, '_RES')\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY response_code\nORDER BY cnt DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "응답코드 비중 (RES 기준)",
+      "type": "piechart"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "id": 103,
+      "title": "거래 전문 실시간 검색 (EUC-KR 바이트 오프셋 Schema-on-Read)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "filterable": true }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "response_code" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0000": { "color": "green", "text": "0000" },
+                      "9001": { "color": "orange", "text": "9001" },
+                      "9999": { "color": "red", "text": "9999" },
+                      "REQ": { "color": "blue", "text": "REQ" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } },
+              { "id": "custom.width", "value": 90 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "elapsed_ms" },
+            "properties": [
+              { "id": "unit", "value": "ms" },
+              { "id": "custom.width", "value": 100 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "amount" },
+            "properties": [
+              { "id": "unit", "value": "currencyKRW" },
+              { "id": "custom.width", "value": 120 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "raw_payload_text" },
+            "properties": [
+              { "id": "custom.width", "value": 460 }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 14, "w": 24, "x": 0, "y": 23 },
+      "id": 30,
+      "options": {
+        "footer": { "countRows": false, "enablePagination": true, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true,
+        "sortBy": [{ "desc": true, "displayName": "event_time" }]
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  event_time,\n  direction,\n  guid,\n  interface_id,\n  response_code,\n  elapsed_ms,\n  customer_name,\n  amount,\n  memo,\n  payload_size,\n  channel_id,\n  raw_payload_text\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nORDER BY event_time DESC\nLIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "거래 전문 검색 결과 (최신 200건 — EUC-KR 한글 디코딩 + 전체 원문)",
+      "type": "table"
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "tags": ["modern-fep", "clickhouse", "txlog", "euc-kr", "hot"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "ClickHouse",
+        "multi": false,
+        "name": "DS_CLICKHOUSE",
+        "options": [],
+        "query": "grafana-clickhouse-datasource",
+        "refresh": 1,
+        "type": "datasource"
+      },
+      {
+        "allValue": "'__ALL__'",
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+        "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+        "definition": "SELECT DISTINCT interface_id FROM fep_logs.tx_log_hot WHERE interface_id != '' ORDER BY interface_id",
+        "hide": 0,
+        "includeAll": true,
+        "label": "인터페이스ID",
+        "multi": true,
+        "name": "interface_id",
+        "options": [],
+        "query": "SELECT DISTINCT interface_id FROM fep_logs.tx_log_hot WHERE interface_id != '' ORDER BY interface_id",
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": "'__ALL__'",
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+        "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+        "definition": "SELECT DISTINCT response_code FROM fep_logs.tx_log_hot WHERE response_code != '' ORDER BY response_code",
+        "hide": 0,
+        "includeAll": true,
+        "label": "응답코드",
+        "multi": true,
+        "name": "response_code",
+        "options": [],
+        "query": "SELECT DISTINCT response_code FROM fep_logs.tx_log_hot WHERE response_code != '' ORDER BY response_code",
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": "'__ALL__'",
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+        "hide": 0,
+        "includeAll": true,
+        "label": "방향",
+        "multi": true,
+        "name": "direction",
+        "options": [
+          { "selected": true, "text": "All", "value": "$__all" },
+          { "selected": false, "text": "OUTBOUND_REQ", "value": "OUTBOUND_REQ" },
+          { "selected": false, "text": "OUTBOUND_RES", "value": "OUTBOUND_RES" },
+          { "selected": false, "text": "INBOUND_REQ", "value": "INBOUND_REQ" },
+          { "selected": false, "text": "INBOUND_RES", "value": "INBOUND_RES" }
+        ],
+        "query": "OUTBOUND_REQ,OUTBOUND_RES,INBOUND_REQ,INBOUND_RES",
+        "type": "custom"
+      },
+      {
+        "current": { "selected": false, "text": "", "value": "" },
+        "hide": 0,
+        "label": "GUID 검색",
+        "name": "guid",
+        "options": [{ "selected": true, "text": "", "value": "" }],
+        "query": "",
+        "type": "textbox"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "Modern FEP - 통합 거래 로그 조회 (ClickHouse Hot)",
+  "uid": "modern-fep-txlog-search",
+  "version": 1
+}

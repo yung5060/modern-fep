@@ -1,0 +1,469 @@
+# ==============================================================================
+# modern-fep 홈서버(4 vCPU / 16GB RAM, oksusu-swamp) 공통 인프라 최종 통합 Compose
+#
+# 포함 구성 (Step 1 ~ Step 6 전체 반영):
+#   - Kafka(KRaft) + Redpanda Console
+#   - ActiveMQ Artemis (Non-Exclusive Divert ORIG.Q -> MIRROR.Q + DROP 격리)
+#   - Hot 영역: ClickHouse DB (1.5GB 경량 튜닝 + Kafka Engine -> MV -> MergeTree)
+#   - Cold 영역: SeaweedFS (weed mini S3 + Iceberg REST) + Python PyIceberg 적재기
+#   - 관측/조회: Prometheus (modern-fep + log-bridge 스크래핑) + Grafana (Prometheus + ClickHouse 플러그인)
+#   - 미사용 서비스(postgres, redis): profiles: ["disabled"]로 정의 유지 + 미기동 (4.5GB RAM 확보)
+# ==============================================================================
+
+services:
+  kafka:
+    image: apache/kafka-native:3.9.2
+    container_name: kafka
+    user: root
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,INTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://oksusu-swamp:9092,INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      CLUSTER_ID: "homeserver-kafka-cluster"
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    volumes:
+      - kafka_data:/tmp/kafka-logs
+    restart: unless-stopped
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:latest
+    container_name: redpanda-console
+    ports:
+      - "8081:8080"
+    environment:
+      KAFKA_BROKERS: "kafka:29092"
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    restart: unless-stopped
+
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: pg-database
+    profiles: ["disabled"]
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=sealevel_app
+      - POSTGRES_PASSWORD=jaksa_785_!@#
+      - POSTGRES_DB=sealevel_db
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-cache
+    profiles: ["disabled"]
+    ports:
+      - "6379:6379"
+    command: redis-server --save 60 1 --loglevel warning
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  artemis:
+    image: apache/activemq-artemis:latest
+    container_name: activemq-artemis
+    ports:
+      - "61616:61616"
+      - "8161:8161"
+    command:
+      - "run"
+      - "--properties"
+      - "/opt/artemis-config/fep-txlog-divert.properties"
+    environment:
+      ARTEMIS_USER: fep_admin
+      ARTEMIS_PASSWORD: fep_admin
+      EXTRA_ARGS: "--http-host 0.0.0.0 --relax-jolokia --queues FEP.OUTBOUND.REQ.Q,FEP.OUTBOUND.RES.Q,FEP.INBOUND.REQ.Q,FEP.INBOUND.RES.Q,FEP.TX.LOG.ORIG.Q,FEP.TX.LOG.MIRROR.Q"
+    configs:
+      - source: artemis_txlog_divert_conf
+        target: /opt/artemis-config/fep-txlog-divert.properties
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 1g
+    volumes:
+      - artemis_data:/var/lib/artemis-instance
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: clickhouse
+    depends_on:
+      - kafka
+    ports:
+      - "8123:8123"
+      - "19000:9000"
+    environment:
+      CLICKHOUSE_DB: fep_logs
+      CLICKHOUSE_USER: fep_admin
+      CLICKHOUSE_PASSWORD: fep_admin
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    configs:
+      - source: clickhouse_lightweight_conf
+        target: /etc/clickhouse-server/config.d/homeserver-lightweight.xml
+      - source: clickhouse_init_sql
+        target: /docker-entrypoint-initdb.d/01_fep_tx_logs.sql
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1.5g
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs
+    command: "mini -dir=/data -s3.port=8333 -s3.port.iceberg=8181"
+    ports:
+      - "8333:8333"
+      - "8181:8181"
+      - "8888:8888"
+    environment:
+      AWS_ACCESS_KEY_ID: fep_admin
+      AWS_SECRET_ACCESS_KEY: fep_admin
+      S3_TABLE_BUCKET: warehouse
+    volumes:
+      - seaweedfs_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+    restart: unless-stopped
+
+  cold-loader:
+    build:
+      context: https://github.com/yung5060/modern-fep.git#main
+      dockerfile: cold-loader/Dockerfile
+    container_name: fep-cold-loader
+    depends_on:
+      - kafka
+      - seaweedfs
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      KAFKA_TOPIC: "fep-tx-raw"
+      KAFKA_GROUP_ID: "iceberg_fep_tx_cold_v1"
+      S3_ENDPOINT: "http://seaweedfs:8333"
+      S3_ACCESS_KEY: "fep_admin"
+      S3_SECRET_KEY: "fep_admin"
+      S3_REGION: "us-east-1"
+      ICEBERG_WAREHOUSE_BUCKET: "warehouse"
+      ICEBERG_REST_URI: "http://seaweedfs:8181"
+      ICEBERG_AUTH_MODE: "sigv4"
+      ICEBERG_SIGNING_NAME: "s3tables"
+      ICEBERG_NAMESPACE: "fep_cold"
+      ICEBERG_TABLE: "tx_log_cold"
+      BATCH_MAX_ROWS: "500"
+      BATCH_MAX_SECONDS: "30"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384m
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    configs:
+      - source: prometheus_conf
+        target: /etc/prometheus/prometheus.yml
+    volumes:
+      - prometheus_data:/prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1g
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    depends_on:
+      - prometheus
+      - clickhouse
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: change_me_please
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+    configs:
+      - source: grafana_datasource
+        target: /etc/grafana/provisioning/datasources/prometheus.yml
+    volumes:
+      - grafana_data:/var/lib/grafana
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1g
+    restart: unless-stopped
+
+configs:
+  prometheus_conf:
+    content: |
+      global:
+        scrape_interval: 15s
+        evaluation_interval: 15s
+
+      scrape_configs:
+        - job_name: "prometheus"
+          static_configs:
+            - targets: ["localhost:9090"]
+
+        - job_name: "modern-fep"
+          metrics_path: "/actuator/prometheus"
+          scrape_interval: 10s
+          static_configs:
+            - targets:
+                - "host.docker.internal:8080"
+
+        - job_name: "fep-log-bridge"
+          metrics_path: "/actuator/prometheus"
+          scrape_interval: 10s
+          static_configs:
+            - targets:
+                - "host.docker.internal:8091"
+
+  grafana_datasource:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus:9090
+          isDefault: true
+          editable: true
+
+        - name: ClickHouse (FEP Hot Logs)
+          uid: clickhouse-fep-logs
+          type: grafana-clickhouse-datasource
+          access: proxy
+          editable: true
+          jsonData:
+            host: clickhouse
+            port: 8123
+            protocol: http
+            defaultDatabase: fep_logs
+            username: fep_admin
+            tlsSkipVerify: true
+          secureJsonData:
+            password: fep_admin
+
+  artemis_txlog_divert_conf:
+    content: |
+      addressConfigurations."FEP.OUTBOUND.REQ.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.OUTBOUND.REQ.Q".queueConfigs."FEP.OUTBOUND.REQ.Q".address=FEP.OUTBOUND.REQ.Q
+      addressConfigurations."FEP.OUTBOUND.REQ.Q".queueConfigs."FEP.OUTBOUND.REQ.Q".routingType=ANYCAST
+
+      addressConfigurations."FEP.OUTBOUND.RES.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.OUTBOUND.RES.Q".queueConfigs."FEP.OUTBOUND.RES.Q".address=FEP.OUTBOUND.RES.Q
+      addressConfigurations."FEP.OUTBOUND.RES.Q".queueConfigs."FEP.OUTBOUND.RES.Q".routingType=ANYCAST
+
+      addressConfigurations."FEP.INBOUND.REQ.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.INBOUND.REQ.Q".queueConfigs."FEP.INBOUND.REQ.Q".address=FEP.INBOUND.REQ.Q
+      addressConfigurations."FEP.INBOUND.REQ.Q".queueConfigs."FEP.INBOUND.REQ.Q".routingType=ANYCAST
+
+      addressConfigurations."FEP.INBOUND.RES.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.INBOUND.RES.Q".queueConfigs."FEP.INBOUND.RES.Q".address=FEP.INBOUND.RES.Q
+      addressConfigurations."FEP.INBOUND.RES.Q".queueConfigs."FEP.INBOUND.RES.Q".routingType=ANYCAST
+
+      addressConfigurations."FEP.TX.LOG.ORIG.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.TX.LOG.ORIG.Q".queueConfigs."FEP.TX.LOG.ORIG.Q".address=FEP.TX.LOG.ORIG.Q
+      addressConfigurations."FEP.TX.LOG.ORIG.Q".queueConfigs."FEP.TX.LOG.ORIG.Q".routingType=ANYCAST
+
+      addressConfigurations."FEP.TX.LOG.MIRROR.Q".routingTypes=ANYCAST
+      addressConfigurations."FEP.TX.LOG.MIRROR.Q".queueConfigs."FEP.TX.LOG.MIRROR.Q".address=FEP.TX.LOG.MIRROR.Q
+      addressConfigurations."FEP.TX.LOG.MIRROR.Q".queueConfigs."FEP.TX.LOG.MIRROR.Q".routingType=ANYCAST
+
+      divertConfigurations.fep-tx-log-mirror-divert.routingName=fep-tx-log-mirror-divert
+      divertConfigurations.fep-tx-log-mirror-divert.address=FEP.TX.LOG.ORIG.Q
+      divertConfigurations.fep-tx-log-mirror-divert.forwardingAddress=FEP.TX.LOG.MIRROR.Q
+      divertConfigurations.fep-tx-log-mirror-divert.exclusive=false
+
+      addressSettings."FEP.TX.LOG.MIRROR.Q".addressFullMessagePolicy=DROP
+      addressSettings."FEP.TX.LOG.MIRROR.Q".maxSizeBytes=52428800
+      addressSettings."FEP.TX.LOG.MIRROR.Q".maxSizeMessages=50000
+      addressSettings."FEP.TX.LOG.MIRROR.Q".expiryAddress=
+      addressSettings."FEP.TX.LOG.MIRROR.Q".deadLetterAddress=
+
+      addressSettings."FEP.TX.LOG.ORIG.Q".addressFullMessagePolicy=DROP
+      addressSettings."FEP.TX.LOG.ORIG.Q".maxSizeBytes=52428800
+      addressSettings."FEP.TX.LOG.ORIG.Q".maxSizeMessages=50000
+      addressSettings."FEP.TX.LOG.ORIG.Q".expiryAddress=
+      addressSettings."FEP.TX.LOG.ORIG.Q".deadLetterAddress=
+
+      addressSettings."FEP.OUTBOUND.#".expiryAddress=
+      addressSettings."FEP.INBOUND.#".expiryAddress=
+
+  clickhouse_lightweight_conf:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <logger>
+              <level>warning</level>
+              <console>1</console>
+          </logger>
+          <max_server_memory_usage>1288490188</max_server_memory_usage>
+          <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+          <mark_cache_size>134217728</mark_cache_size>
+          <uncompressed_cache_size>0</uncompressed_cache_size>
+          <max_concurrent_queries>20</max_concurrent_queries>
+          <background_pool_size>4</background_pool_size>
+          <background_schedule_pool_size>4</background_schedule_pool_size>
+          <merge_tree>
+              <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+              <number_of_free_entries_in_pool_to_execute_mutation>2</number_of_free_entries_in_pool_to_execute_mutation>
+              <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>2</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+          </merge_tree>
+          <trace_log remove="1"/>
+          <metric_log remove="1"/>
+          <asynchronous_metric_log remove="1"/>
+          <query_log remove="1"/>
+          <query_thread_log remove="1"/>
+          <query_views_log remove="1"/>
+          <part_log remove="1"/>
+          <text_log remove="1"/>
+          <opentelemetry_span_log remove="1"/>
+          <processors_profile_log remove="1"/>
+          <kafka>
+              <auto_offset_reset>earliest</auto_offset_reset>
+          </kafka>
+      </clickhouse>
+
+  clickhouse_init_sql:
+    content: |
+      CREATE DATABASE IF NOT EXISTS fep_logs;
+
+      CREATE TABLE IF NOT EXISTS fep_logs.tx_log_hot
+      (
+          event_time      DateTime64(3, 'Asia/Seoul') CODEC(Delta, ZSTD(1)),
+          ingested_time   DateTime64(3, 'Asia/Seoul') CODEC(Delta, ZSTD(1)),
+          guid            String                      CODEC(ZSTD(1)),
+          interface_id    LowCardinality(String),
+          response_code   LowCardinality(String),
+          direction       LowCardinality(String),
+          channel_id      LowCardinality(String),
+          elapsed_ms      Int32                       CODEC(ZSTD(1)),
+          payload_size    UInt32                      CODEC(ZSTD(1)),
+          raw_payload     String                      CODEC(ZSTD(3)),
+          INDEX idx_guid guid TYPE bloom_filter(0.01) GRANULARITY 4
+      )
+      ENGINE = MergeTree
+      PARTITION BY toYYYYMMDD(event_time)
+      ORDER BY (interface_id, response_code, event_time, guid)
+      TTL toDateTime(event_time) + INTERVAL 7 DAY DELETE
+      SETTINGS index_granularity = 8192;
+
+      CREATE TABLE IF NOT EXISTS fep_logs.tx_log_kafka_queue
+      (
+          event_time_ms     Int64,
+          ingested_time_ms  Int64,
+          guid              String,
+          interface_id      String,
+          response_code     String,
+          direction         String,
+          channel_id        String,
+          elapsed_ms        Int32,
+          payload_size      UInt32,
+          raw_payload_b64   String
+      )
+      ENGINE = Kafka
+      SETTINGS
+          kafka_broker_list = 'kafka:29092',
+          kafka_topic_list = 'fep-tx-raw',
+          kafka_group_name = 'clickhouse_fep_tx_hot_v1',
+          kafka_format = 'JSONEachRow',
+          kafka_num_consumers = 1,
+          kafka_max_block_size = 4096,
+          kafka_skip_broken_messages = 100;
+
+      CREATE MATERIALIZED VIEW IF NOT EXISTS fep_logs.tx_log_hot_mv
+      TO fep_logs.tx_log_hot
+      AS
+      SELECT
+          fromUnixTimestamp64Milli(event_time_ms, 'Asia/Seoul')    AS event_time,
+          fromUnixTimestamp64Milli(ingested_time_ms, 'Asia/Seoul') AS ingested_time,
+          guid,
+          interface_id,
+          response_code,
+          direction,
+          channel_id,
+          elapsed_ms,
+          payload_size,
+          tryBase64Decode(raw_payload_b64)                         AS raw_payload
+      FROM fep_logs.tx_log_kafka_queue;
+
+      CREATE OR REPLACE VIEW fep_logs.v_tx_log_decoded
+      AS
+      SELECT
+          event_time,
+          ingested_time,
+          guid,
+          interface_id,
+          response_code,
+          direction,
+          channel_id,
+          elapsed_ms,
+          payload_size,
+          if(length(raw_payload) >= 56, trimRight(convertCharset(substring(raw_payload, 25, 20), 'EUC-KR', 'UTF-8')), '') AS customer_name,
+          if(length(raw_payload) >= 56, substring(raw_payload, 45, 12), '') AS amount_raw,
+          if(length(raw_payload) >= 56, toInt64OrZero(substring(raw_payload, 45, 12)), 0) AS amount,
+          if(length(raw_payload) > 56, convertCharset(substring(raw_payload, 57), 'EUC-KR', 'UTF-8'), '') AS memo,
+          convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
+          hex(substring(raw_payload, 25, 20)) AS customer_name_euckr_hex
+      FROM fep_logs.tx_log_hot;
+
+volumes:
+  kafka_data:
+  pg_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  artemis_data:
+  clickhouse_data:
+  seaweedfs_data:

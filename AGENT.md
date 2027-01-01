@@ -104,6 +104,11 @@
 - **경량 Python `PyIceberg` 마이크로배치 적재기 (`cold-loader/`)**: `cpus: "0.5"`, `memory: 384m`, Kafka `fep-tx-raw` 독립 컨슈머 그룹(`iceberg_fep_tx_cold_v1`) 병렬 소비 → 소파일 방지 마이크로배치(500건 또는 30초마다 1개 ZSTD Parquet 커밋) → `base64.b64decode` 순수 `BinaryType` 원문 바이트로 `fep_cold.tx_log_cold`(`event_date` 일별 파티션) 적재 후 Kafka 수동 오프셋 커밋
 - **DuckDB 온디맨드 조회 (`cold-loader/query_cold.py`, `scripts/verify-cold-iceberg.sh`)**: `euckr_slice`/`euckr_amount` UDF로 Iceberg ZSTD Parquet에서 EUC-KR 바이트 오프셋 슬라이싱 조회 및 `ColdTierContractGuardTest`로 오프셋·리소스 계약 검증
 
+### 3-10. Grafana 통합 거래 로그 조회 화면 & 최종 홈서버 구성 (`monitoring/grafana/`, `infra/homeserver/`, Step 6)
+- `monitoring/grafana/fep-txlog-search-dashboard.json`: Grafana 공식 ClickHouse 플러그인(`grafana-clickhouse-datasource`) 기반 통합 거래 로그 검색 대시보드 — 기간·인터페이스ID·응답코드·방향·GUID 필터 변수, TPS·P50/P95/P99 응답시간 차트, `fep_logs.v_tx_log_decoded` 기반 EUC-KR 한글 디코딩 + 전체 원문 평문(`raw_payload_text`) 검색 테이블
+- `monitoring/grafana/modern-fep-dashboard.json`: 기존 Prometheus 운영 대시보드에 `fep_txlog_events_total`, `fep_txlog_buffer_size`, `fep_logbridge_messages_total` 패널 확장
+- `infra/homeserver/compose.common.yaml` / `infra/grafana/README.md`: Step 1~6 전체 통합 홈서버 공통 Compose(`postgres`/`redis` `profiles: ["disabled"]`, 전 신규 서비스 `cpus`·`memory` 상한 명시, ClickHouse/Prometheus 데이터소스 자동 프로비저닝) 및 `GrafanaDashboardGuardTest`로 JSON·프로비저닝 정합성 검증
+
 ---
 
 ## 4. 핵심 설계 및 구현 원칙

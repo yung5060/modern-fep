@@ -377,6 +377,84 @@
       ],
       "title": "CPU 사용률 & Live 스레드 수",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 41 },
+      "id": 105,
+      "title": "비동기 거래 로그 파이프라인 (TxLog & Log-Bridge)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineInterpolation": "smooth", "lineWidth": 2 },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 42 },
+      "id": 50,
+      "options": { "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "expr": "sum by (direction, outcome) (rate(fep_txlog_events_total{application=\"modern-fep\"}[1m]))",
+          "legendFormat": "{{direction}} ({{outcome}})",
+          "refId": "A"
+        }
+      ],
+      "title": "FEP 비동기 TxLog 발행/폐기/오류율",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineWidth": 2 },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 42 },
+      "id": 51,
+      "options": { "legend": { "calcs": ["max", "lastNotNull"], "displayMode": "table", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "expr": "fep_txlog_buffer_size{application=\"modern-fep\"}",
+          "legendFormat": "TxLog 버퍼 대기 건수",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(fep_txlog_events_total{application=\"modern-fep\", outcome=\"dropped\"}) or vector(0)",
+          "legendFormat": "누적 폐기(Dropped) 건수",
+          "refId": "B"
+        }
+      ],
+      "title": "FEP TxLog 유계 버퍼 & 오버플로우 폐기",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineInterpolation": "smooth", "lineWidth": 2 },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 42 },
+      "id": 52,
+      "options": { "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "expr": "sum by (direction, outcome) (rate(fep_logbridge_messages_total{application=\"fep-log-bridge\"}[1m]))",
+          "legendFormat": "{{direction}} ({{outcome}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Log-Bridge (Artemis -> Kafka ZSTD) 초당 전달량",
+      "type": "timeseries"
     }
   ],
   "refresh": "5s",
