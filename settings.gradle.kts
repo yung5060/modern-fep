@@ -1,2 +1,2 @@
 rootProject.name = "modern-fep"
-include("mock-institution")
+include("mock-institution", "log-bridge")

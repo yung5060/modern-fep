@@ -6,6 +6,7 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle ./gradle
 COPY mock-institution/build.gradle.kts ./mock-institution/build.gradle.kts
+COPY log-bridge/build.gradle.kts ./log-bridge/build.gradle.kts
 RUN chmod +x ./gradlew
 
 COPY src ./src

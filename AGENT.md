@@ -80,6 +80,19 @@
   - EUC-KR 원문 바이트를 문자열 변환·JSON·Base64·압축 없이 순수 `BytesMessage`로 원본 큐에 적재하고 최소 실행 메타데이터(`FEP_LOG_DIRECTION`, `FEP_LOG_GUID`, `FEP_LOG_CHANNEL_ID`, `FEP_LOG_EVENT_TIME_MS`, `FEP_LOG_ELAPSED_MS`, `FEP_LOG_PAYLOAD_SIZE`)만 JMS Property로 부착
   - `NettyPersistentTcpClient` 및 `NettyPersistentTcpServer` 송수신 지점 후킹 (Heartbeat `PING`/`PONG` 자동 제외, `STATEFUL`/`STATELESS` 공통 지원)
 
+### 3-6. ActiveMQ Artemis 로그 큐 무영향 복제 구성 (`infra/artemis/`, Step 2)
+- `infra/artemis/fep-txlog-divert.properties` / `infra/artemis/README.md`:
+  - TIBCO EMS `Bridge` 패턴을 Artemis Non-Exclusive `Divert`(`fep-tx-log-mirror-divert`: `FEP.TX.LOG.ORIG.Q` → `FEP.TX.LOG.MIRROR.Q`)로 재현
+  - 복제 큐에 `addressFullMessagePolicy=DROP`, `maxSizeBytes=52428800`(50MB), `maxSizeMessages=50000`, `expiryAddress=`(즉시 폐기)를 적용해 복제 큐 포화 시에도 원본 큐(`ORIG.Q`)와 온라인 FEP에 역압이 전파되지 않도록 격리
+  - 기존 홈서버 `artemis_data` 볼륨 초기화 없이 `artemis run --properties /opt/artemis-config/fep-txlog-divert.properties`로 무중단 오버라이드 적용 가능 (`ArtemisTxLogDivertIntegrationTest`에서 실제 `.properties` 파일 파싱·복제·DROP 격리·만료 즉시 폐기 검증)
+
+### 3-7. ActiveMQ 복제 큐 ↔ Kafka(`fep-tx-raw`) 경량 ZSTD 브릿지 (`:log-bridge`, Step 3)
+- **Gradle 서브모듈 (`log-bridge/`, 패키지 `com.modern.fep.logbridge`)**
+  - `JmsToKafkaLogBridge` / `TxLogEnvelope` / `TxLogEnvelopeMapper` / `LogBridgeMetrics`
+  - `FEP.TX.LOG.MIRROR.Q`에서 `BytesMessage`를 소비해 앞 24B 공통부(`guid`, `interface_id`, `response_code`)와 JMS 실행 메타데이터만 슬라이싱하고 EUC-KR 본문은 무변환 `raw_payload_b64`로 감싼 단일 라인 `JSONEachRow` Envelope 생성
+  - Kafka Producer(`compression.type=zstd`, `batch.size=65536`, `linger.ms=10`, `max.request.size=5MB`, `buffer.memory=16MB`, 파티션 키=`guid`)로 `fep-tx-raw` 토픽에 고속 배치 발행
+  - 경량 컨테이너 리소스 제한: `log-bridge/Dockerfile` (`-Xms128m -Xmx256m`), `compose.yaml` (`cpus: "0.5"`, `memory: 384m`, `/actuator/prometheus` 포트 `8091`)
+
 ---
 
 ## 4. 핵심 설계 및 구현 원칙

@@ -48,6 +48,7 @@ fi
 REPORT_DIRS=(
   "$REPO_ROOT/$REPORT_SUBPATH"
   "$REPO_ROOT/mock-institution/$REPORT_SUBPATH"
+  "$REPO_ROOT/log-bridge/$REPORT_SUBPATH"
 )
 
 if [ "$RERUN" = "true" ]; then

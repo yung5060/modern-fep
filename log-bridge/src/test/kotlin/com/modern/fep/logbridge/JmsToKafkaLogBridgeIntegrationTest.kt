@@ -1,0 +1,192 @@
+package com.modern.fep.logbridge
+
+import jakarta.jms.ConnectionFactory
+import org.apache.kafka.clients.consumer.ConsumerConfig
+import org.apache.kafka.clients.producer.ProducerConfig
+import org.apache.kafka.common.serialization.ByteArrayDeserializer
+import org.apache.kafka.common.serialization.StringDeserializer
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jms.core.JmsTemplate
+import org.springframework.kafka.core.DefaultKafkaConsumerFactory
+import org.springframework.kafka.core.ProducerFactory
+import org.springframework.kafka.test.EmbeddedKafkaBroker
+import org.springframework.kafka.test.context.EmbeddedKafka
+import org.springframework.kafka.test.utils.KafkaTestUtils
+import tools.jackson.databind.ObjectMapper
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.util.Base64
+
+@SpringBootTest(
+    properties = [
+        "spring.artemis.mode=embedded",
+        "spring.artemis.embedded.persistent=false",
+        "spring.artemis.embedded.queues=FEP.TX.LOG.MIRROR.Q",
+        "spring.kafka.bootstrap-servers=\${spring.embedded.kafka.brokers}",
+        "fep.logbridge.enabled=true",
+        "fep.logbridge.source-queue=FEP.TX.LOG.MIRROR.Q",
+        "fep.logbridge.target-topic=fep-tx-raw",
+        "fep.logbridge.listener-concurrency=1-1",
+    ],
+)
+@EmbeddedKafka(
+    partitions = 1,
+    topics = ["fep-tx-raw"],
+)
+class JmsToKafkaLogBridgeIntegrationTest {
+
+    @Autowired
+    private lateinit var connectionFactory: ConnectionFactory
+
+    @Autowired
+    private lateinit var embeddedKafkaBroker: EmbeddedKafkaBroker
+
+    @Autowired
+    private lateinit var producerFactory: ProducerFactory<String, ByteArray>
+
+    @Autowired
+    private lateinit var objectMapper: ObjectMapper
+
+    @Autowired
+    private lateinit var bridge: JmsToKafkaLogBridge
+
+    @Test
+    fun `Artemis 복제 큐 메시지가 ZSTD 압축 JSONEachRow Envelope로 변환되어 Kafka fep-tx-raw에 원문 무손실 발행된다`() {
+        // 1) Kafka Producer ZSTD 압축 설정 확인
+        assertEquals(
+            "zstd",
+            producerFactory.configurationProperties[ProducerConfig.COMPRESSION_TYPE_CONFIG],
+            "Kafka producer must use zstd compression",
+        )
+
+        val consumerProps = KafkaTestUtils.consumerProps(
+            embeddedKafkaBroker,
+            "log-bridge-test-group",
+            true,
+        ).apply {
+            put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest")
+            put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer::class.java)
+            put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer::class.java)
+        }
+        val consumer = DefaultKafkaConsumerFactory<String, ByteArray>(consumerProps).createConsumer()
+        embeddedKafkaBroker.consumeFromAnEmbeddedTopic(consumer, "fep-tx-raw")
+
+        try {
+            val jmsTemplate = JmsTemplate(connectionFactory)
+            val eucKr = Charset.forName("EUC-KR")
+
+            // 2) 일반 EUC-KR 고정길이 전문 + 대용량(128KB) 전문 2건 발행
+            val normalRaw = buildFixedEucKrTelegram(
+                guid = "KFK000000001",
+                interfaceId = "BANK_TRF",
+                responseCode = "0000",
+                customerName = "김신한",
+                amount = 123_456L,
+                memo = "카프카브릿지E2E",
+                eucKr = eucKr,
+            )
+            val largeMemo = "대용량거래전문테스트_".repeat(6_000) // ~120KB+ EUC-KR payload
+            val largeRaw = buildFixedEucKrTelegram(
+                guid = "KFK000000002",
+                interfaceId = "CARD_AUT",
+                responseCode = "0000",
+                customerName = "홍길동",
+                amount = 999_000L,
+                memo = largeMemo,
+                eucKr = eucKr,
+            )
+
+            publishMirrorJms(jmsTemplate, "KFK000000001", "OUTBOUND_RES", "ch-a1", 1_700_000_001_000L, 25L, normalRaw)
+            publishMirrorJms(jmsTemplate, "KFK000000002", "INBOUND_RES", "ch-b2", 1_700_000_002_000L, 42L, largeRaw)
+
+            val records = mutableMapOf<String, ByteArray>()
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (records.size < 2 && System.currentTimeMillis() < deadline) {
+                val polled = consumer.poll(Duration.ofMillis(200))
+                for (rec in polled) {
+                    records[rec.key()] = rec.value()
+                }
+            }
+
+            assertEquals(2, records.size, "Expected 2 records in Kafka topic fep-tx-raw")
+
+            // 일반 전문 검증
+            val normalJson = records["KFK000000001"]
+            assertNotNull(normalJson)
+            val normalTree = objectMapper.readTree(normalJson!!)
+            assertEquals("KFK000000001", normalTree["guid"].asString())
+            assertEquals("BANK_TRF", normalTree["interface_id"].asString())
+            assertEquals("0000", normalTree["response_code"].asString())
+            assertEquals("OUTBOUND_RES", normalTree["direction"].asString())
+            assertEquals("ch-a1", normalTree["channel_id"].asString())
+            assertEquals(1_700_000_001_000L, normalTree["event_time_ms"].asLong())
+            assertEquals(25L, normalTree["elapsed_ms"].asLong())
+            assertEquals(normalRaw.size, normalTree["payload_size"].asInt())
+            assertArrayEquals(normalRaw, Base64.getDecoder().decode(normalTree["raw_payload_b64"].asString()))
+
+            // 대용량 전문 검증 (ZSTD 압축 송수신 + 바이트 완전 일치)
+            val largeJson = records["KFK000000002"]
+            assertNotNull(largeJson)
+            val largeTree = objectMapper.readTree(largeJson!!)
+            assertEquals("KFK000000002", largeTree["guid"].asString())
+            assertEquals("CARD_AUT", largeTree["interface_id"].asString())
+            assertEquals(largeRaw.size, largeTree["payload_size"].asInt())
+            assertTrue(largeRaw.size > 100_000, "Large payload should exceed 100KB")
+            assertArrayEquals(largeRaw, Base64.getDecoder().decode(largeTree["raw_payload_b64"].asString()))
+
+            assertTrue(bridge.forwardedCount >= 2L)
+            assertEquals(0L, bridge.failedCount)
+        } finally {
+            consumer.close()
+        }
+    }
+
+    private fun publishMirrorJms(
+        jmsTemplate: JmsTemplate,
+        guid: String,
+        direction: String,
+        channelId: String,
+        eventTimeMs: Long,
+        elapsedMs: Long,
+        payload: ByteArray,
+    ) {
+        jmsTemplate.send("FEP.TX.LOG.MIRROR.Q") { session ->
+            session.createBytesMessage().apply {
+                jmsCorrelationID = guid
+                setStringProperty(TxLogEnvelopeMapper.HEADER_GUID, guid)
+                setStringProperty(TxLogEnvelopeMapper.HEADER_DIRECTION, direction)
+                setStringProperty(TxLogEnvelopeMapper.HEADER_CHANNEL_ID, channelId)
+                setLongProperty(TxLogEnvelopeMapper.HEADER_EVENT_TIME_MS, eventTimeMs)
+                setLongProperty(TxLogEnvelopeMapper.HEADER_ELAPSED_MS, elapsedMs)
+                writeBytes(payload)
+            }
+        }
+    }
+
+    private fun buildFixedEucKrTelegram(
+        guid: String,
+        interfaceId: String,
+        responseCode: String,
+        customerName: String,
+        amount: Long,
+        memo: String,
+        eucKr: Charset,
+    ): ByteArray {
+        val memoBytes = memo.toByteArray(eucKr)
+        val result = ByteArray(56 + memoBytes.size) { 0x20 }
+        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
+        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 12)
+        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 20)
+        customerName.toByteArray(eucKr).copyInto(result, 24)
+        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 44)
+        memoBytes.copyInto(result, 56)
+        return result
+    }
+}

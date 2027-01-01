@@ -85,5 +85,35 @@ services:
     deploy:
       resources:
         limits:
+          cpus: "1.0"
           memory: 1g
+    restart: unless-stopped
+
+  log-bridge:
+    build:
+      context: .
+      dockerfile: log-bridge/Dockerfile
+    container_name: fep-log-bridge
+    ports:
+      - "8091:8091" # Actuator / Prometheus 메트릭 (/actuator/prometheus)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      # 홈서버 Kafka PLAINTEXT advertised listener(oksusu-swamp:9092)를 컨테이너에서 해석
+      - "oksusu-swamp:host-gateway"
+    environment:
+      LOGBRIDGE_HTTP_PORT: 8091
+      LOGBRIDGE_ARTEMIS_MODE: "native"
+      LOGBRIDGE_ARTEMIS_BROKER_URL: ${FEP_ARTEMIS_BROKER_URL:-tcp://host.docker.internal:61616}
+      LOGBRIDGE_ARTEMIS_USER: ${FEP_ARTEMIS_USER:-fep_admin}
+      LOGBRIDGE_ARTEMIS_PASSWORD: ${FEP_ARTEMIS_PASSWORD:-change_me_artemis}
+      LOGBRIDGE_KAFKA_BOOTSTRAP_SERVERS: ${FEP_KAFKA_BOOTSTRAP_SERVERS:-oksusu-swamp:9092}
+      LOGBRIDGE_KAFKA_COMPRESSION: ${LOGBRIDGE_KAFKA_COMPRESSION:-zstd}
+      LOGBRIDGE_SOURCE_QUEUE: ${LOGBRIDGE_SOURCE_QUEUE:-FEP.TX.LOG.MIRROR.Q}
+      LOGBRIDGE_TARGET_TOPIC: ${LOGBRIDGE_TARGET_TOPIC:-fep-tx-raw}
+      LOGBRIDGE_CONCURRENCY: ${LOGBRIDGE_CONCURRENCY:-1-2}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384m
     restart: unless-stopped

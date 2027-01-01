@@ -35,7 +35,8 @@ try {
 
     $reportDirs = @(
         (Join-Path $repoRoot $reportSubPath),
-        (Join-Path $repoRoot ("mock-institution\" + $reportSubPath))
+        (Join-Path $repoRoot ("mock-institution\" + $reportSubPath)),
+        (Join-Path $repoRoot ("log-bridge\" + $reportSubPath))
     )
 
     if ($Rerun) {
