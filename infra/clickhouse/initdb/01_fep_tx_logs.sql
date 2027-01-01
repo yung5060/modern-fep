@@ -116,5 +116,6 @@ SELECT
         convertCharset(substring(raw_payload, 57), 'EUC-KR', 'UTF-8'),
         ''
     ) AS memo,
+    convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
     hex(substring(raw_payload, 25, 20)) AS customer_name_euckr_hex
 FROM fep_logs.tx_log_hot;

@@ -95,6 +95,10 @@ class ClickHouseHotSchemaGuardTest {
             sql.contains("convertCharset(") && sql.contains("'EUC-KR', 'UTF-8'"),
             "Schema-on-Read view must convert EUC-KR slices to UTF-8 at query time",
         )
+        assertTrue(
+            sql.contains("AS raw_payload_text"),
+            "Schema-on-Read view should expose full decoded telegram as raw_payload_text",
+        )
 
         // 검증 쉘 스크립트 LF 개행 확인
         assertTrue(Files.exists(verifyScriptPath), "Missing $verifyScriptPath")

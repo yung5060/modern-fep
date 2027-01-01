@@ -1,0 +1,59 @@
+package com.modern.fep.txlog
+
+import com.modern.fep.tcp.protocol.FixedLengthTelegramLayout
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Step 5 — Cold 영역 (SeaweedFS + PyIceberg ZSTD Parquet + DuckDB) 아키텍처·오프셋 계약 가드 테스트.
+ */
+class ColdTierContractGuardTest {
+
+    private val schemaPy: Path = Path.of("cold-loader", "schema.py")
+    private val loaderPy: Path = Path.of("cold-loader", "loader.py")
+    private val queryPy: Path = Path.of("cold-loader", "query_cold.py")
+    private val dockerfile: Path = Path.of("cold-loader", "Dockerfile")
+    private val readme: Path = Path.of("infra", "cold", "README.md")
+    private val verifyScript: Path = Path.of("scripts", "verify-cold-iceberg.sh")
+
+    @Test
+    fun `Cold 적재기 스키마가 ZSTD Parquet, BinaryType 원문 보존, EUC-KR 오프셋을 정확히 준수한다`() {
+        assertTrue(Files.exists(schemaPy), "Missing $schemaPy")
+        assertTrue(Files.exists(loaderPy), "Missing $loaderPy")
+        assertTrue(Files.exists(queryPy), "Missing $queryPy")
+        assertTrue(Files.exists(dockerfile), "Missing $dockerfile")
+
+        val schemaSrc = Files.readString(schemaPy, StandardCharsets.UTF_8)
+        assertTrue(schemaSrc.contains("\"write.parquet.compression-codec\": \"zstd\""), "Iceberg must use ZSTD Parquet")
+        assertTrue(schemaSrc.contains("BinaryType()"), "Iceberg raw_payload must be BinaryType")
+        assertTrue(schemaSrc.contains("pa.binary()"), "Arrow raw_payload must be pa.binary()")
+        assertTrue(schemaSrc.contains("base64.b64decode"), "raw_payload_b64 must be decoded to raw bytes")
+
+        // Kotlin FixedLengthTelegramLayout 오프셋과 100% 일치 검증
+        assertTrue(schemaSrc.contains("CUSTOMER_NAME_OFFSET = ${FixedLengthTelegramLayout.CUSTOMER_NAME_OFFSET}"))
+        assertTrue(schemaSrc.contains("CUSTOMER_NAME_LENGTH = ${FixedLengthTelegramLayout.CUSTOMER_NAME_LENGTH}"))
+        assertTrue(schemaSrc.contains("AMOUNT_OFFSET = ${FixedLengthTelegramLayout.AMOUNT_OFFSET}"))
+        assertTrue(schemaSrc.contains("AMOUNT_LENGTH = ${FixedLengthTelegramLayout.AMOUNT_LENGTH}"))
+        assertTrue(schemaSrc.contains("MEMO_OFFSET = ${FixedLengthTelegramLayout.MEMO_OFFSET}"))
+
+        val loaderSrc = Files.readString(loaderPy, StandardCharsets.UTF_8)
+        assertTrue(loaderSrc.contains("\"enable.auto.commit\": False"), "Must disable auto commit until Iceberg append succeeds")
+        assertTrue(loaderSrc.contains("consumer.commit(asynchronous=False)"), "Must commit Kafka offsets after Iceberg append")
+    }
+
+    @Test
+    fun `Cold 인프라 구성 가이드가 리소스 상한을 명시하고 검증 쉘이 순수 LF 개행을 유지한다`() {
+        assertTrue(Files.exists(readme), "Missing $readme")
+        val readmeText = Files.readString(readme, StandardCharsets.UTF_8)
+        assertTrue(readmeText.contains("cpus: \"0.5\""), "Cold services must declare explicit CPU limits")
+        assertTrue(readmeText.contains("memory: 512m"), "SeaweedFS must declare explicit memory limit")
+        assertTrue(readmeText.contains("memory: 384m"), "cold-loader must declare explicit memory limit")
+
+        assertTrue(Files.exists(verifyScript), "Missing $verifyScript")
+        val bytes = Files.readAllBytes(verifyScript)
+        assertTrue(bytes.none { it == '\r'.code.toByte() }, "$verifyScript must use LF line endings")
+    }
+}

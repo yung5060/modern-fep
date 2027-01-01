@@ -99,6 +99,11 @@
 - 포트 충돌 회피: 호스트 `8123:8123`(HTTP), `19000:9000`(Native TCP, `mock-institution:9000` 회피)
 - `scripts/verify-clickhouse-hot.sh` 및 `ClickHouseHotSchemaGuardTest`로 XML/DDL 오프셋 정합성 상시 검증
 
+### 3-9. Cold 영역 SeaweedFS + Apache Iceberg + DuckDB (`cold-loader/`, `infra/cold/`, Step 5)
+- **SeaweedFS (`weed mini`)**: `chrislusf/seaweedfs:latest` 올인원 초경량 S3(`8333`) + Iceberg REST Catalog(`8181`), `cpus: "0.5"`, `memory: 512m` (Spark/Flink/Trino 미사용)
+- **경량 Python `PyIceberg` 마이크로배치 적재기 (`cold-loader/`)**: `cpus: "0.5"`, `memory: 384m`, Kafka `fep-tx-raw` 독립 컨슈머 그룹(`iceberg_fep_tx_cold_v1`) 병렬 소비 → 소파일 방지 마이크로배치(500건 또는 30초마다 1개 ZSTD Parquet 커밋) → `base64.b64decode` 순수 `BinaryType` 원문 바이트로 `fep_cold.tx_log_cold`(`event_date` 일별 파티션) 적재 후 Kafka 수동 오프셋 커밋
+- **DuckDB 온디맨드 조회 (`cold-loader/query_cold.py`, `scripts/verify-cold-iceberg.sh`)**: `euckr_slice`/`euckr_amount` UDF로 Iceberg ZSTD Parquet에서 EUC-KR 바이트 오프셋 슬라이싱 조회 및 `ColdTierContractGuardTest`로 오프셋·리소스 계약 검증
+
 ---
 
 ## 4. 핵심 설계 및 구현 원칙
