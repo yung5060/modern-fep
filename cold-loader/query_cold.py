@@ -95,10 +95,6 @@ def main() -> int:
     con = duckdb.connect(database=":memory:")
     con.register("tx_log_cold", arrow_data)
 
-    # EUC-KR 바이트 오프셋 슬라이싱 UDF (Schema-on-Read)
-    con.create_function("euckr_slice", slice_euckr_bytes, ["BLOB", "INTEGER", "INTEGER"], "VARCHAR")
-    con.create_function("euckr_amount", slice_amount, ["BLOB"], "BIGINT")
-
     print("\n[1] DuckDB 집계 — 인터페이스 / 응답코드별 건수 및 평균 소요시간:")
     summary = con.sql(
         """
@@ -137,10 +133,7 @@ def main() -> int:
             response_code,
             elapsed_ms,
             payload_size,
-            euckr_slice(raw_payload, {CUSTOMER_NAME_OFFSET}, {CUSTOMER_NAME_LENGTH}) AS customer_name,
-            euckr_amount(raw_payload) AS amount,
-            euckr_slice(raw_payload, {MEMO_OFFSET}, -1) AS memo,
-            euckr_slice(raw_payload, 0, -1) AS raw_payload_text
+            raw_payload
         FROM tx_log_cold
         WHERE {' AND '.join(where_clauses)}
         ORDER BY event_time DESC
@@ -150,12 +143,46 @@ def main() -> int:
 
     print(f"\n[2] DuckDB Schema-on-Read EUC-KR 슬라이싱 조회 (최신 {args.limit}건):")
     con.execute(sql, params)
-    cols = [desc[0] for desc in con.description]
     rows = con.fetchall()
-    print(" | ".join(cols))
-    print("-" * 110)
-    for r in rows:
-        print(" | ".join(str(v) for v in r))
+    header = [
+        "event_time_kst",
+        "direction",
+        "guid",
+        "interface_id",
+        "response_code",
+        "elapsed_ms",
+        "payload_size",
+        "customer_name",
+        "amount",
+        "memo",
+        "raw_payload_text",
+    ]
+    print(" | ".join(header))
+    print("-" * 120)
+    for event_time_kst, direction, guid, interface_id, response_code, elapsed_ms, payload_size, raw_blob in rows:
+        raw_bytes = bytes(raw_blob) if raw_blob is not None else b""
+        customer_name = slice_euckr_bytes(raw_bytes, CUSTOMER_NAME_OFFSET, CUSTOMER_NAME_LENGTH)
+        amount = slice_amount(raw_bytes)
+        memo = slice_euckr_bytes(raw_bytes, MEMO_OFFSET, -1)
+        raw_text = slice_euckr_bytes(raw_bytes, 0, -1)
+        print(
+            " | ".join(
+                str(v)
+                for v in (
+                    event_time_kst,
+                    direction,
+                    guid,
+                    interface_id,
+                    response_code,
+                    elapsed_ms,
+                    payload_size,
+                    customer_name,
+                    amount,
+                    memo,
+                    raw_text,
+                )
+            )
+        )
 
     con.close()
     return 0
