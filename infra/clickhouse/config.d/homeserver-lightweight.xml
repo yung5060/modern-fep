@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<!--
+  ClickHouse 16GB RAM 홈서버(4 vCPU) 경량 튜닝 설정
+  - 컨테이너 제한: cpus=1.0, memory=1.5g
+  - 내부 메모리 상한을 컨테이너 한도의 ~80%(1.2GB)로 제한해 OOM-Kill 방지
+  - mark_cache_size 128MB 축소 및 불필요한 내부 시스템 로그 비활성화로 CPU/디스크 간섭 차단
+-->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>1</console>
+    </logger>
+
+    <!-- 메모리 및 캐시 경량 제한 -->
+    <max_server_memory_usage>1288490188</max_server_memory_usage>
+    <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+    <mark_cache_size>134217728</mark_cache_size>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+
+    <!-- 기존 FEP/Kafka 워크로드에 CPU 간섭이 없도록 동시성 및 백그라운드 풀 제한 -->
+    <max_concurrent_queries>20</max_concurrent_queries>
+    <background_pool_size>4</background_pool_size>
+    <background_schedule_pool_size>4</background_schedule_pool_size>
+
+    <!-- 불필요한 내부 시스템 로그 테이블 비활성화 -->
+    <trace_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <query_log remove="1"/>
+    <query_thread_log remove="1"/>
+    <query_views_log remove="1"/>
+    <part_log remove="1"/>
+    <text_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <processors_profile_log remove="1"/>
+
+    <!-- Kafka 엔진 신규 컨슈머 그룹이 기존 적재된 fep-tx-raw 메시지부터 즉시 소비 -->
+    <kafka>
+        <auto_offset_reset>earliest</auto_offset_reset>
+    </kafka>
+</clickhouse>

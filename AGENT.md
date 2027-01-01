@@ -93,6 +93,12 @@
   - Kafka Producer(`compression.type=zstd`, `batch.size=65536`, `linger.ms=10`, `max.request.size=5MB`, `buffer.memory=16MB`, 파티션 키=`guid`)로 `fep-tx-raw` 토픽에 고속 배치 발행
   - 경량 컨테이너 리소스 제한: `log-bridge/Dockerfile` (`-Xms128m -Xmx256m`), `compose.yaml` (`cpus: "0.5"`, `memory: 384m`, `/actuator/prometheus` 포트 `8091`)
 
+### 3-8. Hot 영역 ClickHouse DB 자동 적재 및 Schema-on-Read (`infra/clickhouse/`, Step 4)
+- `infra/clickhouse/config.d/homeserver-lightweight.xml`: 16GB 홈서버 경량 튜닝 (`cpus: "1.0"`, `memory: 1.5g`, 내부 상한 1.2GB, `mark_cache_size=128MB`, `trace_log`/`metric_log`/`query_thread_log` 등 내부 시스템 로그 비활성화, `kafka.auto_offset_reset=earliest`)
+- `infra/clickhouse/initdb/01_fep_tx_logs.sql`: 별도 커넥터 없이 ClickHouse `Kafka` 엔진(`kafka:29092`, `fep-tx-raw`, `JSONEachRow`) → `Materialized View` (`tryBase64Decode(raw_payload_b64)`) → `MergeTree` (`fep_logs.tx_log_hot`, ZSTD(3) 원문 바이트 저장, 일별 파티션, 7일 TTL, `guid` bloom_filter 인덱스) + Schema-on-Read 뷰 `fep_logs.v_tx_log_decoded` (`substring` 1-indexed EUC-KR 바이트 슬라이싱 + `convertCharset(..., 'EUC-KR', 'UTF-8')`)
+- 포트 충돌 회피: 호스트 `8123:8123`(HTTP), `19000:9000`(Native TCP, `mock-institution:9000` 회피)
+- `scripts/verify-clickhouse-hot.sh` 및 `ClickHouseHotSchemaGuardTest`로 XML/DDL 오프셋 정합성 상시 검증
+
 ---
 
 ## 4. 핵심 설계 및 구현 원칙
