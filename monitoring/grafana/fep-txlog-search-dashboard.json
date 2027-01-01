@@ -390,11 +390,101 @@
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
       "id": 103,
-      "title": "거래 전문 실시간 검색 (EUC-KR 바이트 오프셋 Schema-on-Read)",
+      "title": "거래 전문 Master-Detail 조회 (행 클릭 → 하단 REQ/RES 상세 전문 표시)",
       "type": "row"
     },
     {
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "description": "GUID 기준으로 요청(REQ)+응답(RES)을 1행으로 요약합니다. 임의의 행을 클릭하면 아래 상세 패널에 해당 거래의 요청/응답 원문 전문이 표시됩니다.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "filterable": true },
+          "links": [
+            {
+              "targetBlank": false,
+              "title": "선택 거래 상세 전문 보기 (${__data.fields.guid})",
+              "url": "/d/modern-fep-txlog-search?${__url_time_range}&${DS_CLICKHOUSE:queryparam}&${interface_id:queryparam}&${response_code:queryparam}&${direction:queryparam}&${guid:queryparam}&var-selected_guid=${__data.fields.guid}"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "final_response_code" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0000": { "color": "green", "text": "0000 (정상)" },
+                      "9001": { "color": "orange", "text": "9001 (거절)" },
+                      "9999": { "color": "red", "text": "9999 (타임아웃)" },
+                      "NO_RES": { "color": "red", "text": "NO_RES (무응답)" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } },
+              { "id": "custom.width", "value": 130 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "duration_ms" },
+            "properties": [
+              { "id": "unit", "value": "ms" },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "-1": { "color": "text", "text": "-" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.width", "value": 105 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "tx_amount" },
+            "properties": [
+              { "id": "unit", "value": "currencyKRW" },
+              { "id": "custom.width", "value": 120 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "log_count" },
+            "properties": [
+              { "id": "custom.width", "value": 95 }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 11, "w": 24, "x": 0, "y": 23 },
+      "id": 30,
+      "options": {
+        "footer": { "countRows": false, "enablePagination": true, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true,
+        "sortBy": [{ "desc": true, "displayName": "tx_time" }]
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "sql",
+          "rawSql": "SELECT\n  min(event_time) AS tx_time,\n  guid,\n  if(countIf(startsWith(direction, 'OUTBOUND')) > 0, 'OUTBOUND', 'INBOUND') AS tx_type,\n  anyIf(interface_id, interface_id != '') AS iface_id,\n  if(\n    countIf(endsWith(direction, '_RES')) > 0,\n    anyIf(response_code, endsWith(direction, '_RES')),\n    'NO_RES'\n  ) AS final_response_code,\n  if(\n    countIf(elapsed_ms >= 0) > 0,\n    maxIf(elapsed_ms, elapsed_ms >= 0),\n    -1\n  ) AS duration_ms,\n  anyIf(customer_name, customer_name != '') AS tx_customer,\n  max(amount) AS tx_amount,\n  if(\n    anyIf(memo, endsWith(direction, '_RES')) != '',\n    anyIf(memo, endsWith(direction, '_RES')),\n    any(memo)\n  ) AS tx_memo,\n  count() AS log_count\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY guid\nHAVING ('__ALL__' IN (${response_code:sqlstring}) OR final_response_code IN (${response_code:sqlstring}))\nORDER BY tx_time DESC\nLIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "[Master] GUID별 거래 목록 (최신 200건 — 행 클릭 시 하단에 요청/응답 상세 표시)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
+      "description": "위 Master 목록에서 클릭한 GUID의 요청(REQ) 및 응답(RES) 전문 원문과 EUC-KR 디코딩 상세를 시간순으로 표시합니다. 미선택 시 가장 최근 거래 1건을 자동 표시합니다.",
       "fieldConfig": {
         "defaults": {
           "custom": { "align": "auto", "filterable": true }
@@ -425,7 +515,18 @@
             "matcher": { "id": "byName", "options": "elapsed_ms" },
             "properties": [
               { "id": "unit", "value": "ms" },
-              { "id": "custom.width", "value": 100 }
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "-1": { "color": "text", "text": "-" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.width", "value": 95 }
             ]
           },
           {
@@ -438,17 +539,17 @@
           {
             "matcher": { "id": "byName", "options": "raw_payload_text" },
             "properties": [
-              { "id": "custom.width", "value": 460 }
+              { "id": "custom.width", "value": 480 }
             ]
           }
         ]
       },
-      "gridPos": { "h": 14, "w": 24, "x": 0, "y": 23 },
-      "id": 30,
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 34 },
+      "id": 31,
       "options": {
-        "footer": { "countRows": false, "enablePagination": true, "fields": "", "reducer": ["sum"], "show": false },
+        "footer": { "countRows": false, "enablePagination": false, "fields": "", "reducer": ["sum"], "show": false },
         "showHeader": true,
-        "sortBy": [{ "desc": true, "displayName": "event_time" }]
+        "sortBy": []
       },
       "targets": [
         {
@@ -456,11 +557,11 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "sql",
-          "rawSql": "SELECT\n  event_time,\n  direction,\n  guid,\n  interface_id,\n  response_code,\n  elapsed_ms,\n  customer_name,\n  amount,\n  memo,\n  payload_size,\n  channel_id,\n  raw_payload_text\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${response_code:sqlstring}) OR response_code IN (${response_code:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nORDER BY event_time DESC\nLIMIT 200",
+          "rawSql": "SELECT\n  event_time,\n  direction,\n  guid,\n  interface_id,\n  response_code,\n  elapsed_ms,\n  customer_name,\n  amount,\n  memo,\n  payload_size,\n  channel_id,\n  raw_payload_text\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND guid = if(\n    '${selected_guid}' != '',\n    '${selected_guid}',\n    (\n      SELECT guid\n      FROM fep_logs.tx_log_hot\n      WHERE $__timeFilter(event_time)\n        AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n        AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n        AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\n      ORDER BY event_time DESC\n      LIMIT 1\n    )\n  )\nORDER BY if(endsWith(direction, '_REQ'), 0, 1) ASC, event_time ASC",
           "refId": "A"
         }
       ],
-      "title": "거래 전문 검색 결과 (최신 200건 — EUC-KR 한글 디코딩 + 전체 원문)",
+      "title": "[Detail] 선택 거래 상세 전문 (REQ → RES) — ${selected_guid}",
       "type": "table"
     }
   ],
@@ -536,6 +637,15 @@
         "hide": 0,
         "label": "GUID 검색",
         "name": "guid",
+        "options": [{ "selected": true, "text": "", "value": "" }],
+        "query": "",
+        "type": "textbox"
+      },
+      {
+        "current": { "selected": false, "text": "", "value": "" },
+        "hide": 0,
+        "label": "선택 GUID (상세)",
+        "name": "selected_guid",
         "options": [{ "selected": true, "text": "", "value": "" }],
         "query": "",
         "type": "textbox"

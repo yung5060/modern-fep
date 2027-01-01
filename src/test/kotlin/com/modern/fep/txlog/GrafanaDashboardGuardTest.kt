@@ -41,6 +41,11 @@ class GrafanaDashboardGuardTest {
         assertTrue(varNames.contains("response_code"))
         assertTrue(varNames.contains("direction"))
         assertTrue(varNames.contains("guid"))
+        assertTrue(varNames.contains("selected_guid"))
+
+        // Master(GROUP BY guid) -> Detail(selected_guid Data Link) 구조 확인
+        assertTrue(raw.contains("GROUP BY guid"), "Master table must aggregate 1 row per GUID")
+        assertTrue(raw.contains("var-selected_guid="), "Master table must drill down into selected_guid via Data Link")
 
         // Grafana custom allValue는 :sqlstring이 감싸지 않으므로 SQL 리터럴 따옴표("'__ALL__'")가 포함되어야 함
         for (i in 0 until vars.size()) {
