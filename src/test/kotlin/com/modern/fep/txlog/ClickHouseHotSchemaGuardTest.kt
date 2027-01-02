@@ -114,6 +114,12 @@ class ClickHouseHotSchemaGuardTest {
             sql.contains("AS raw_payload_text"),
             "Schema-on-Read view should expose full decoded telegram as raw_payload_text",
         )
+        assertTrue(
+            sql.contains("CREATE OR REPLACE VIEW fep_logs.v_tx_log_cold_decoded") &&
+                sql.contains("FROM s3(") &&
+                sql.contains("http://seaweedfs:8333/warehouse/fep_cold/tx_log_cold-*/data/event_date=*/*.parquet"),
+            "ClickHouse DDL must expose on-demand Cold S3 Parquet view fep_logs.v_tx_log_cold_decoded",
+        )
 
         // 검증 쉘 스크립트 LF 개행 확인
         assertTrue(Files.exists(verifyScriptPath), "Missing $verifyScriptPath")

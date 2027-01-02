@@ -47,11 +47,13 @@ class TxLogDownloadController(
         @RequestParam guid: String,
         @RequestParam(required = false, defaultValue = "") direction: String,
         @RequestParam(required = false, defaultValue = "utf8") encoding: String,
+        @RequestParam(required = false, defaultValue = "hot") tier: String,
         response: ServerHttpResponse,
     ): Mono<Void> {
         val cleanGuid = guid.trim()
         val cleanDirection = direction.trim().uppercase()
         val cleanEncoding = encoding.trim().lowercase()
+        val cleanTier = tier.trim().lowercase()
 
         if (!GUID_PATTERN.matches(cleanGuid)) {
             return writeError(response, HttpStatus.BAD_REQUEST, "Invalid guid parameter.")
@@ -62,31 +64,54 @@ class TxLogDownloadController(
         if (cleanEncoding != ENCODING_UTF8 && cleanEncoding != ENCODING_EUCKR) {
             return writeError(response, HttpStatus.BAD_REQUEST, "encoding must be 'utf8' or 'euckr'.")
         }
+        if (cleanTier != TIER_HOT && cleanTier != TIER_COLD) {
+            return writeError(response, HttpStatus.BAD_REQUEST, "tier must be 'hot' or 'cold'.")
+        }
 
         val ch = properties.clickhouse
         if (!DATABASE_PATTERN.matches(ch.database)) {
             return writeError(response, HttpStatus.INTERNAL_SERVER_ERROR, "Invalid ClickHouse database configuration.")
         }
 
-        val sql = if (cleanEncoding == ENCODING_EUCKR) {
-            """
-            SELECT raw_payload
-            FROM ${ch.database}.tx_log_hot
-            WHERE guid = {guid:String}
-              AND ({direction:String} = '' OR direction = {direction:String})
-            ORDER BY event_time DESC
-            LIMIT 1
-            FORMAT RawBLOB
+        val sql = when {
+            cleanTier == TIER_COLD && cleanEncoding == ENCODING_EUCKR -> """
+                SELECT raw_payload
+                FROM ${ch.database}.v_tx_log_cold_decoded
+                WHERE guid = {guid:String}
+                  AND ({direction:String} = '' OR direction = {direction:String})
+                ORDER BY event_time DESC
+                LIMIT 1
+                FORMAT RawBLOB
             """.trimIndent()
-        } else {
-            """
-            SELECT raw_payload_text
-            FROM ${ch.database}.v_tx_log_decoded
-            WHERE guid = {guid:String}
-              AND ({direction:String} = '' OR direction = {direction:String})
-            ORDER BY event_time DESC
-            LIMIT 1
-            FORMAT RawBLOB
+
+            cleanTier == TIER_COLD -> """
+                SELECT raw_payload_text
+                FROM ${ch.database}.v_tx_log_cold_decoded
+                WHERE guid = {guid:String}
+                  AND ({direction:String} = '' OR direction = {direction:String})
+                ORDER BY event_time DESC
+                LIMIT 1
+                FORMAT RawBLOB
+            """.trimIndent()
+
+            cleanEncoding == ENCODING_EUCKR -> """
+                SELECT raw_payload
+                FROM ${ch.database}.tx_log_hot
+                WHERE guid = {guid:String}
+                  AND ({direction:String} = '' OR direction = {direction:String})
+                ORDER BY event_time DESC
+                LIMIT 1
+                FORMAT RawBLOB
+            """.trimIndent()
+
+            else -> """
+                SELECT raw_payload_text
+                FROM ${ch.database}.v_tx_log_decoded
+                WHERE guid = {guid:String}
+                  AND ({direction:String} = '' OR direction = {direction:String})
+                ORDER BY event_time DESC
+                LIMIT 1
+                FORMAT RawBLOB
             """.trimIndent()
         }
 
@@ -176,6 +201,8 @@ class TxLogDownloadController(
     companion object {
         const val ENCODING_UTF8 = "utf8"
         const val ENCODING_EUCKR = "euckr"
+        const val TIER_HOT = "hot"
+        const val TIER_COLD = "cold"
 
         private val GUID_PATTERN = Regex("^[A-Za-z0-9._-]{1,64}$")
         private val DIRECTION_PATTERN = Regex("^[A-Z0-9_]{1,32}$")

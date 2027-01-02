@@ -125,3 +125,54 @@ SELECT
     convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
     hex(substring(raw_payload, 53, 20)) AS customer_name_euckr_hex
 FROM fep_logs.tx_log_hot;
+
+-- 5. Cold 영역(SeaweedFS Apache Iceberg Parquet) 온디맨드 직접 조회 뷰
+--    ClickHouse 디스크에 데이터를 복제·저장하지 않고, 조회 시점에만 SeaweedFS S3의 ZSTD Parquet을
+--    스트리밍으로 읽어 Hot과 동일한 52B 표준전문 EUC-KR 오프셋 슬라이싱을 수행한다. (추가 RAM ~0MB)
+CREATE OR REPLACE VIEW fep_logs.v_tx_log_cold_decoded
+AS
+SELECT
+    toTimeZone(event_time, 'Asia/Seoul')    AS event_time,
+    event_date,
+    toTimeZone(ingested_time, 'Asia/Seoul') AS ingested_time,
+    guid,
+    interface_id,
+    response_code,
+    direction,
+    channel_id,
+    elapsed_ms,
+    toUInt32(greatest(payload_size, 0))     AS payload_size,
+    if(
+        length(raw_payload) >= 8,
+        substring(raw_payload, 1, 8),
+        ''
+    ) AS telegram_length,
+    if(
+        length(raw_payload) >= 84,
+        trimRight(convertCharset(substring(raw_payload, 53, 20), 'EUC-KR', 'UTF-8')),
+        ''
+    ) AS customer_name,
+    if(
+        length(raw_payload) >= 84,
+        substring(raw_payload, 73, 12),
+        ''
+    ) AS amount_raw,
+    if(
+        length(raw_payload) >= 84,
+        toInt64OrZero(substring(raw_payload, 73, 12)),
+        0
+    ) AS amount,
+    if(
+        length(raw_payload) > 84,
+        convertCharset(substring(raw_payload, 85), 'EUC-KR', 'UTF-8'),
+        ''
+    ) AS memo,
+    convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
+    raw_payload
+FROM s3(
+    'http://seaweedfs:8333/warehouse/fep_cold/tx_log_cold-*/data/event_date=*/*.parquet',
+    'fep_admin',
+    'fep_admin',
+    'Parquet',
+    'event_time DateTime64(6, ''UTC''), event_date String, ingested_time DateTime64(6, ''UTC''), guid String, interface_id String, response_code String, direction String, channel_id String, elapsed_ms Int32, payload_size Int32, raw_payload String'
+);
