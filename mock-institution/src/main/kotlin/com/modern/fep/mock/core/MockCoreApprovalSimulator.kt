@@ -1,6 +1,7 @@
 package com.modern.fep.mock.core
 
 import com.modern.fep.mock.codec.FixedLengthEucKrTelegram
+import com.modern.fep.mock.codec.MockAsciiLengthFrameDecoder
 import com.modern.fep.mock.config.MockInstitutionProperties
 import jakarta.annotation.PreDestroy
 import jakarta.jms.BytesMessage
@@ -163,8 +164,16 @@ class MockCoreApprovalSimulator(
         }
 
         val text = String(payload, StandardCharsets.UTF_8)
-        val txId = if (text.length >= 12) text.substring(0, 12) else ""
-        val body = if (text.length >= 12) text.substring(12) else text
+        val hasLenPrefix = payload.size >= FixedLengthEucKrTelegram.GUID_OFFSET + FixedLengthEucKrTelegram.GUID_LENGTH &&
+            MockAsciiLengthFrameDecoder.hasEmbeddedLengthHeader(
+                payload,
+                FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                lengthIncludesHeader = true,
+            )
+        val guidStart = if (hasLenPrefix) FixedLengthEucKrTelegram.GUID_OFFSET else 0
+        val guidEnd = guidStart + FixedLengthEucKrTelegram.GUID_LENGTH
+        val txId = if (text.length >= guidEnd) text.substring(guidStart, guidEnd) else ""
+        val body = if (text.length >= guidEnd) text.substring(guidEnd) else text
 
         logger.debug(
             "MockCoreApprovalSimulator received inbound request (txId='{}', channelId='{}'): '{}'",
@@ -196,7 +205,8 @@ class MockCoreApprovalSimulator(
             }
         }
 
-        val responseBytes = responseText.toByteArray(StandardCharsets.UTF_8)
+        val rawResponseBytes = responseText.toByteArray(StandardCharsets.UTF_8)
+        val responseBytes = if (hasLenPrefix) FixedLengthEucKrTelegram.wrapWithTotalLength(rawResponseBytes) else rawResponseBytes
         launchReply(replyDelayMs, correlationId, sourceChannelId, txId, responseBytes)
     }
 
@@ -250,7 +260,7 @@ class MockCoreApprovalSimulator(
     ): CoreOutboundSendResult = withContext(Dispatchers.IO) {
         val resolvedTxId = resolveOutboundTxId(txId)
         val requestText = resolvedTxId + body
-        val requestBytes = requestText.toByteArray(StandardCharsets.UTF_8)
+        val requestBytes = FixedLengthEucKrTelegram.wrapWithTotalLength(requestText.toByteArray(StandardCharsets.UTF_8))
         val effectiveTimeoutMs = (timeoutMs ?: properties.outboundDefaultTimeoutMs).coerceAtLeast(100L)
 
         val startedAt = System.nanoTime()
@@ -280,7 +290,22 @@ class MockCoreApprovalSimulator(
 
         outboundReceivedResponses.incrementAndGet()
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-        val responseText = String(extractPayload(reply), StandardCharsets.UTF_8)
+        val rawReplyBytes = extractPayload(reply)
+        val responseText = if (MockAsciiLengthFrameDecoder.hasEmbeddedLengthHeader(
+                rawReplyBytes,
+                FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                lengthIncludesHeader = true,
+            )
+        ) {
+            String(
+                rawReplyBytes,
+                FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                rawReplyBytes.size - FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                StandardCharsets.UTF_8,
+            )
+        } else {
+            String(rawReplyBytes, StandardCharsets.UTF_8)
+        }
         val fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull()
         val fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull()
         val fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull()
@@ -360,10 +385,13 @@ class MockCoreApprovalSimulator(
     private fun resolveOutboundTxId(rawTxId: String?): String {
         val trimmed = rawTxId?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            val seq = (outboundSequence.getAndIncrement() % 1_000_000L).toString().padStart(6, '0')
-            return "OB$bootInstanceTag$seq"
+            return FixedLengthEucKrTelegram.generateGuid("OB", bootInstanceTag, outboundSequence.getAndIncrement())
         }
-        return if (trimmed.length >= 12) trimmed.substring(0, 12) else trimmed.padEnd(12, '0')
+        return if (trimmed.length >= FixedLengthEucKrTelegram.GUID_LENGTH) {
+            trimmed.substring(0, FixedLengthEucKrTelegram.GUID_LENGTH)
+        } else {
+            trimmed.padEnd(FixedLengthEucKrTelegram.GUID_LENGTH, '0')
+        }
     }
 
     fun updateDelay(newDelayMs: Long): MockCoreStatus {

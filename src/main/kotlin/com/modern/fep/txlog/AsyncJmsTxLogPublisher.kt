@@ -70,6 +70,7 @@ class AsyncJmsTxLogPublisher(
     private val queue: String,
     private val transport: TxLogTransport,
     bufferCapacity: Int = 4096,
+    private val maxBufferBytes: Long = FepTxLogProperties.DEFAULT_MAX_BUFFER_BYTES,
     workerThreads: Int = 1,
     private val metrics: FepMetrics = FepMetrics.NOOP,
 ) : FepTxLogPublisher, AutoCloseable {
@@ -78,12 +79,14 @@ class AsyncJmsTxLogPublisher(
         queue: String,
         jmsTemplate: JmsTemplate,
         bufferCapacity: Int = 4096,
+        maxBufferBytes: Long = FepTxLogProperties.DEFAULT_MAX_BUFFER_BYTES,
         workerThreads: Int = 1,
         metrics: FepMetrics = FepMetrics.NOOP,
     ) : this(
         queue = queue,
         transport = JmsTxLogTransport(jmsTemplate),
         bufferCapacity = bufferCapacity,
+        maxBufferBytes = maxBufferBytes,
         workerThreads = workerThreads,
         metrics = metrics,
     )
@@ -93,6 +96,7 @@ class AsyncJmsTxLogPublisher(
     private val buffer = Channel<FepTxLogEvent>(capacity = bufferCapacity)
 
     private val _bufferedCount = AtomicInteger(0)
+    private val _bufferedBytes = AtomicLong(0)
     private val _publishedCount = AtomicLong(0)
     private val _droppedCount = AtomicLong(0)
     private val _failedCount = AtomicLong(0)
@@ -109,6 +113,9 @@ class AsyncJmsTxLogPublisher(
     val bufferedCount: Int
         get() = _bufferedCount.get().coerceAtLeast(0)
 
+    val bufferedBytes: Long
+        get() = _bufferedBytes.get().coerceAtLeast(0L)
+
     val publishedCount: Long
         get() = _publishedCount.get()
 
@@ -121,9 +128,11 @@ class AsyncJmsTxLogPublisher(
     init {
         require(queue.isNotBlank()) { "queue must not be blank" }
         require(bufferCapacity > 0) { "bufferCapacity must be > 0, but was $bufferCapacity" }
+        require(maxBufferBytes > 0L) { "maxBufferBytes must be > 0, but was $maxBufferBytes" }
         require(workerThreads > 0) { "workerThreads must be > 0, but was $workerThreads" }
 
         metrics.bindTxLogBufferGauge { bufferedCount }
+        metrics.bindTxLogBufferBytesGauge { bufferedBytes }
 
         repeat(workerThreads) { workerIndex ->
             workerScope.launch(CoroutineName("fep-txlog-worker-$workerIndex")) {
@@ -132,9 +141,10 @@ class AsyncJmsTxLogPublisher(
         }
 
         logger.info(
-            "Started AsyncJmsTxLogPublisher (queue={}, bufferCapacity={}, workerThreads={}).",
+            "Started AsyncJmsTxLogPublisher (queue={}, bufferCapacity={}, maxBufferBytes={}, workerThreads={}).",
             queue,
             bufferCapacity,
+            maxBufferBytes,
             workerThreads,
         )
     }
@@ -146,7 +156,22 @@ class AsyncJmsTxLogPublisher(
             return false
         }
 
-        // 호출 측 버퍼 재사용에 의한 데이터 변조를 막기 위해 비동기 큐 적재 시점에 원문 바이트를 방어 복사한다.
+        val payloadBytes = event.payload.size.toLong()
+        if (!tryReserveBytes(payloadBytes)) {
+            _droppedCount.incrementAndGet()
+            metrics.recordTxLog(event.direction.name, FepMetrics.OUTCOME_DROPPED)
+            logger.debug(
+                "TxLog byte budget exceeded (current={}B + {}B > {}B); dropped event (direction={}, guid='{}').",
+                bufferedBytes,
+                payloadBytes,
+                maxBufferBytes,
+                event.direction,
+                event.guid,
+            )
+            return false
+        }
+
+        // 호출 측 버퍼 재사용에 의한 데이터 변조를 막기 위해 바이트 예산 확보 후 원문 바이트를 방어 복사한다.
         val isolatedEvent = event.copy(payload = event.payload.copyOf())
         val offered = buffer.trySend(isolatedEvent).isSuccess
         if (offered) {
@@ -154,6 +179,7 @@ class AsyncJmsTxLogPublisher(
             return true
         }
 
+        releaseBytes(payloadBytes)
         _droppedCount.incrementAndGet()
         metrics.recordTxLog(event.direction.name, FepMetrics.OUTCOME_DROPPED)
         logger.debug(
@@ -165,9 +191,28 @@ class AsyncJmsTxLogPublisher(
         return false
     }
 
+    private fun tryReserveBytes(bytes: Long): Boolean {
+        if (bytes <= 0L) return true
+        while (true) {
+            val current = _bufferedBytes.get()
+            if (current + bytes > maxBufferBytes) {
+                return false
+            }
+            if (_bufferedBytes.compareAndSet(current, current + bytes)) {
+                return true
+            }
+        }
+    }
+
+    private fun releaseBytes(bytes: Long) {
+        if (bytes <= 0L) return
+        _bufferedBytes.addAndGet(-bytes)
+    }
+
     private suspend fun runWorkerLoop() {
         for (event in buffer) {
             _bufferedCount.decrementAndGet()
+            val payloadBytes = event.payload.size.toLong()
             try {
                 transport.send(queue, event)
                 _publishedCount.incrementAndGet()
@@ -185,6 +230,8 @@ class AsyncJmsTxLogPublisher(
                     event.payload.size,
                     ex.message,
                 )
+            } finally {
+                releaseBytes(payloadBytes)
             }
         }
     }

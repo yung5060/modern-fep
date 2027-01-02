@@ -204,6 +204,13 @@ class FepMetrics(
             .register(registry)
     }
 
+    fun bindTxLogBufferBytesGauge(bufferedBytesSupplier: () -> Long) {
+        Gauge.builder(METRIC_TXLOG_BUFFER_BYTES) { bufferedBytesSupplier().toDouble() }
+            .description("Current total payload bytes reserved in the async txlog bounded buffer")
+            .baseUnit("bytes")
+            .register(registry)
+    }
+
     fun recordTxLog(direction: String, outcome: String) {
         Counter.builder(METRIC_TXLOG_EVENTS)
             .description("Total async transaction log events by direction and outcome (success/dropped/error)")
@@ -236,6 +243,7 @@ class FepMetrics(
         const val METRIC_EAI_INBOUND_DURATION = "fep.eai.inbound.duration"
 
         const val METRIC_TXLOG_BUFFER_SIZE = "fep.txlog.buffer.size"
+        const val METRIC_TXLOG_BUFFER_BYTES = "fep.txlog.buffer.bytes"
         const val METRIC_TXLOG_EVENTS = "fep.txlog.events"
 
         const val TAG_CLIENT = "client"

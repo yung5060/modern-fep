@@ -31,16 +31,23 @@ class FepTcpClientConfiguration {
     @ConditionalOnMissingBean
     fun framingStrategy(properties: FepTcpClientProperties): FramingStrategy {
         val framing = properties.framing
-        val maxFrameLength = framing.maxFrameLength
-            ?: AsciiLengthFieldFramingStrategy.maxPayloadSizeForDigits(
-                digits = framing.lengthFieldLength,
-                lengthIncludesHeader = framing.lengthIncludesHeader,
-            )
+        val maxPossible = AsciiLengthFieldFramingStrategy.maxFrameSizeForDigits(
+            digits = framing.lengthFieldLength,
+            lengthIncludesHeader = framing.lengthIncludesHeader,
+            stripLengthHeader = framing.stripLengthHeader,
+        )
+        // 8자리 길이 헤더 사용 시에도 손상된 프레임의 100MB 과할당을 막기 위해 미지정 기본 상한을 10MB로 안전 클램핑한다.
+        val maxFrameLength = framing.maxFrameLength ?: minOf(DEFAULT_SAFE_MAX_FRAME_BYTES, maxPossible)
         return AsciiLengthFieldFramingStrategy(
             lengthFieldLength = framing.lengthFieldLength,
             lengthIncludesHeader = framing.lengthIncludesHeader,
             maxFrameLength = maxFrameLength,
+            stripLengthHeader = framing.stripLengthHeader,
         )
+    }
+
+    companion object {
+        const val DEFAULT_SAFE_MAX_FRAME_BYTES: Int = 10 * 1024 * 1024 // 10 MiB
     }
 
     @Bean

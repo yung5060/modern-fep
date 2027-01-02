@@ -1,6 +1,7 @@
 package com.modern.fep.tcp.client
 
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
+import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import org.springframework.boot.context.properties.ConfigurationProperties
 import java.time.Duration
 import kotlin.time.toKotlinDuration
@@ -29,13 +30,14 @@ data class FepTcpClientProperties(
 ) {
     data class FramingProperties(
         val lengthFieldLength: Int = AsciiLengthFieldFramingStrategy.DEFAULT_LENGTH_FIELD_LENGTH,
-        val lengthIncludesHeader: Boolean = false,
+        val lengthIncludesHeader: Boolean = AsciiLengthFieldFramingStrategy.DEFAULT_LENGTH_INCLUDES_HEADER,
+        val stripLengthHeader: Boolean = AsciiLengthFieldFramingStrategy.DEFAULT_STRIP_LENGTH_HEADER,
         val maxFrameLength: Int? = null,
     )
 
     data class CorrelationProperties(
-        val offset: Int = 0,
-        val length: Int = 12,
+        val offset: Int = FixedOffsetCorrelationIdExtractor.DEFAULT_OFFSET,
+        val length: Int = FixedOffsetCorrelationIdExtractor.DEFAULT_LENGTH,
     )
 
     data class ReconnectProperties(

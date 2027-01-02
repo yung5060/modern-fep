@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # modern-fep 홈서버 EUC-KR 고정길이 표준전문 전용 테스트 스크립트 (curl만 필요, jq 불필요)
 #
-# 모든 시나리오가 PoC EUC-KR 고정길이 전문 레이아웃(24B 공통부 + 20B EUC-KR 고객명 + 12B 금액 + EUC-KR 메모)만 사용합니다.
+# 모든 시나리오가 실무 표준 EUC-KR 고정길이 전문 레이아웃(8B 전체길이 + 32B 날짜GUID + 8B IF + 4B 응답코드 + 20B 고객명 + 12B 금액 + 메모)만 사용합니다.
 # ActiveMQ -> Divert -> :log-bridge -> Kafka(fep-tx-raw) -> ClickHouse/Iceberg/Grafana 파이프라인 검증에 최적화되어 있습니다.
 #
 # 사용법:
@@ -113,8 +113,8 @@ run_outbound() {
     && printf '%s' "$HTTP_BODY" | grep -q '"interfaceId":"BANK_TRF"' \
     && printf '%s' "$HTTP_BODY" | grep -q '"responseCode":"0000"' \
     && printf '%s' "$HTTP_BODY" | grep -q '"customerName":"홍길동"' \
-    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte44":"000000050000"'; then
-    pass "outbound" "당발 고정길이 전문 정상 수신 및 바이트 오프셋(44..56) 보존 확인"
+    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte72":"000000050000"'; then
+    pass "outbound" "당발 고정길이 전문 정상 수신 및 바이트 오프셋(72..84) 보존 확인"
   else
     fail "outbound" "당발 고정길이 응답 불일치 (HTTP $HTTP_STATUS)"
   fi
@@ -199,8 +199,8 @@ run_inbound() {
     && printf '%s' "$HTTP_BODY" | grep -q '"interfaceId":"CARD_AUT"' \
     && printf '%s' "$HTTP_BODY" | grep -q '"responseCode":"0000"' \
     && printf '%s' "$HTTP_BODY" | grep -q '"customerName":"김신한"' \
-    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte44":"000000015000"'; then
-    pass "inbound" "타발 고정길이 승인 응답 수신 및 바이트 오프셋(44..56) 보존 확인"
+    && printf '%s' "$HTTP_BODY" | grep -q '"amountAtByte72":"000000015000"'; then
+    pass "inbound" "타발 고정길이 승인 응답 수신 및 바이트 오프셋(72..84) 보존 확인"
   else
     fail "inbound" "타발 고정길이 응답 불일치 (HTTP $HTTP_STATUS)"
   fi

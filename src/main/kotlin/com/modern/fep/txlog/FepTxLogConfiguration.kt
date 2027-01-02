@@ -43,6 +43,7 @@ class FepTxLogConfiguration {
             queue = properties.queue,
             jmsTemplate = txLogJmsTemplate,
             bufferCapacity = properties.bufferCapacity,
+            maxBufferBytes = properties.maxBufferBytes,
             workerThreads = properties.workerThreads,
             metrics = metricsProvider.getIfAvailable { FepMetrics.NOOP },
         )

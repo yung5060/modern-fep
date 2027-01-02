@@ -43,10 +43,10 @@ class FixedPayloadHeartbeatProtocol(
     override fun createHeartbeatRequest(): ByteArray = requestPayload.copyOf()
 
     override fun isHeartbeatResponse(payload: ByteArray): Boolean =
-        payload.contentEquals(responsePayload)
+        matchesPayload(payload, responsePayload)
 
     override fun createHeartbeatAck(incomingPayload: ByteArray): ByteArray? =
-        if (respondToIncomingPing && incomingPayload.contentEquals(requestPayload)) {
+        if (respondToIncomingPing && matchesPayload(incomingPayload, requestPayload)) {
             responsePayload.copyOf()
         } else {
             null
@@ -55,6 +55,26 @@ class FixedPayloadHeartbeatProtocol(
     companion object {
         val DEFAULT_REQUEST_PAYLOAD: ByteArray = "PING".toByteArray(StandardCharsets.US_ASCII)
         val DEFAULT_RESPONSE_PAYLOAD: ByteArray = "PONG".toByteArray(StandardCharsets.US_ASCII)
+
+        /**
+         * 순수 Heartbeat 페이로드(`PING`/`PONG`)뿐만 아니라 `stripLengthHeader=false` 모드에서
+         * 앞단에 ASCII 길이 헤더가 보존된 형태(`00000012PING`, `00000004PING` 등)도 동일하게 인식한다.
+         */
+        fun matchesPayload(incoming: ByteArray, expected: ByteArray): Boolean {
+            if (incoming.contentEquals(expected)) return true
+            val prefixLen = incoming.size - expected.size
+            if (prefixLen !in 1..9) return false
+            for (i in expected.indices) {
+                if (incoming[prefixLen + i] != expected[i]) return false
+            }
+            var parsed = 0
+            for (i in 0 until prefixLen) {
+                val b = incoming[i].toInt()
+                if (b !in '0'.code..'9'.code) return false
+                parsed = parsed * 10 + (b - '0'.code)
+            }
+            return parsed == incoming.size || parsed == expected.size
+        }
     }
 }
 

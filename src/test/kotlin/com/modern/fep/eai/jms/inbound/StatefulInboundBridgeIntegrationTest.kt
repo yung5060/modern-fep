@@ -39,7 +39,9 @@ class StatefulInboundBridgeIntegrationTest {
         @Bean
         fun inboundTimeoutResponseFactory(): InboundTimeoutResponseFactory =
             InboundTimeoutResponseFactory { _, correlationId ->
-                "${correlationId}TIMEOUT_DECLINE".toByteArray(StandardCharsets.US_ASCII)
+                val raw = "${correlationId}TIMEOUT_DECLINE"
+                val total = (8 + raw.length).toString().padStart(8, '0')
+                (total + raw).toByteArray(StandardCharsets.US_ASCII)
             }
     }
 
@@ -67,14 +69,14 @@ class StatefulInboundBridgeIntegrationTest {
                 assertTrue(reqMsg.jmsExpiration > 0L, "Expected positive JMSExpiration (message TTL) on inbound request")
                 val correlationId = reqMsg.jmsCorrelationID
                 val reqText = String(messageCodec.extractPayload(reqMsg), StandardCharsets.US_ASCII)
-                val txId = reqText.substring(0, 12)
-                val body = reqText.substring(12)
+                val txId = reqText.substring(8, 40)
+                val body = reqText.substring(40)
 
                 if (body.startsWith("SLOW")) {
                     continue
                 }
 
-                val responseBytes = "${txId}CORE_OK:$body".toByteArray(StandardCharsets.US_ASCII)
+                val responseBytes = framedMsg(txId, "CORE_OK:$body")
                 coreJms.send(FepInboundEaiJmsProperties.DEFAULT_RESPONSE_QUEUE) { session ->
                     session.createBytesMessage().apply {
                         jmsCorrelationID = correlationId
@@ -99,13 +101,15 @@ class StatefulInboundBridgeIntegrationTest {
             waitUntil(timeoutMs = 2000) { tcpServer.activeConnectionCount == 1 }
 
             // 1) 정상 승인 요청 -> 내부 승인계 응답 매칭 후 원 VAN 소켓으로 회신
-            val normalRes = vanClient.send("SF0000001001AUTH_10000".toByteArray(StandardCharsets.US_ASCII))
-            assertEquals("SF0000001001CORE_OK:AUTH_10000", String(normalRes, StandardCharsets.US_ASCII))
+            val okGuid = guid32("SF", 1001)
+            val normalRes = vanClient.send(framedMsg(okGuid, "AUTH_10000"))
+            assertEquals(String(framedMsg(okGuid, "CORE_OK:AUTH_10000"), StandardCharsets.US_ASCII), String(normalRes, StandardCharsets.US_ASCII))
 
             // 2) 내부 승인계 무응답(지연) -> FEP가 350ms 후 타임아웃 감지하여 VAN으로 TIMEOUT_DECLINE 자동 회신
             val beforeTimeouts = bridge.timeoutCount
-            val timeoutRes = vanClient.send("SF0000001002SLOW_AUTH".toByteArray(StandardCharsets.US_ASCII))
-            assertEquals("SF0000001002TIMEOUT_DECLINE", String(timeoutRes, StandardCharsets.US_ASCII))
+            val slowGuid = guid32("SF", 1002)
+            val timeoutRes = vanClient.send(framedMsg(slowGuid, "SLOW_AUTH"))
+            assertEquals(String(framedMsg(slowGuid, "TIMEOUT_DECLINE"), StandardCharsets.US_ASCII), String(timeoutRes, StandardCharsets.US_ASCII))
 
             waitUntil(timeoutMs = 2000) {
                 bridge.timeoutCount >= beforeTimeouts + 1 && bridge.pendingRequestCount == 0
@@ -116,6 +120,15 @@ class StatefulInboundBridgeIntegrationTest {
             coreScope.cancel()
             vanClient.stop()
         }
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000VN${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {

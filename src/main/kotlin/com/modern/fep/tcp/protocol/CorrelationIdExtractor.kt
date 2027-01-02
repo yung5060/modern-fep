@@ -18,13 +18,14 @@ fun interface CorrelationIdExtractor {
 }
 
 /**
- * 금융권 고정 길이 헤더 전문에서 지정된 오프셋과 길이로 거래고유번호를 추출하는 기본 구현체.
+ * 금융권 고정 길이 표준전문 헤더에서 지정된 오프셋과 길이로 거래고유번호(GUID)를 추출하는 기본 구현체.
  *
- * 예: `offset = 0`, `length = 12`이면 전문 앞 12바이트를 ASCII 문자열로 읽어 거래고유번호로 사용한다.
+ * 기본값은 실무 표준전문 규격(`[0..8)` 8바이트 전문길이 + `[8..40)` 32바이트 날짜 기반 GUID)에 맞춰
+ * `offset = 8`, `length = 32`를 사용한다.
  */
 class FixedOffsetCorrelationIdExtractor(
-    val offset: Int = 0,
-    val length: Int = 12,
+    val offset: Int = DEFAULT_OFFSET,
+    val length: Int = DEFAULT_LENGTH,
     val charset: Charset = StandardCharsets.US_ASCII,
 ) : CorrelationIdExtractor {
 
@@ -47,5 +48,10 @@ class FixedOffsetCorrelationIdExtractor(
             )
         }
         return raw
+    }
+
+    companion object {
+        const val DEFAULT_OFFSET = 8
+        const val DEFAULT_LENGTH = 32
     }
 }

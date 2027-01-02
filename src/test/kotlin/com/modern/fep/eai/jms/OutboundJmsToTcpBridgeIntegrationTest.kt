@@ -46,8 +46,8 @@ class OutboundJmsToTcpBridgeIntegrationTest {
     fun resetServerHandler() = runBlocking {
         mockServer.onMessage = { ctx, msg ->
             val text = String(msg, StandardCharsets.US_ASCII)
-            val correlationId = text.substring(0, 12)
-            val body = text.substring(12)
+            val correlationId = text.substring(8, 40)
+            val body = text.substring(40)
             when {
                 body.startsWith("SLOW") || body.startsWith("HOLD") -> {
                     // 응답 보류 (타임아웃 또는 단절 테스트용)
@@ -56,7 +56,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
                 body.startsWith("REVERSE:") -> {
                     val idx = body.removePrefix("REVERSE:").toInt()
                     val delayMs = ((30 - idx) * 6L).coerceAtLeast(10L)
-                    val response = "${correlationId}ACK:$idx".toByteArray(StandardCharsets.US_ASCII)
+                    val response = framedMsg(correlationId, "ACK:$idx")
                     ctx.executor().schedule({
                         if (ctx.channel().isActive) {
                             ctx.writeAndFlush(response)
@@ -65,7 +65,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
                 }
 
                 else -> {
-                    val response = "${correlationId}RES:$body".toByteArray(StandardCharsets.US_ASCII)
+                    val response = framedMsg(correlationId, "RES:$body")
                     ctx.writeAndFlush(response)
                 }
             }
@@ -77,7 +77,8 @@ class OutboundJmsToTcpBridgeIntegrationTest {
     fun `고정 요청-응답 큐에서 JMSCorrelationID 매칭으로 EAI-FEP-대외기관 왕복 거래가 완료된다`() {
         val eaiJms = newTestJmsTemplate()
         val eaiGuid = "EAI-GUID-0001"
-        val requestBytes = "TX0000001001TRANSFER".toByteArray(StandardCharsets.US_ASCII)
+        val txId = guid32("OB", 1001)
+        val requestBytes = framedMsg(txId, "TRANSFER")
 
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
@@ -97,13 +98,14 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         assertEquals(JmsMessageCodec.STATUS_OK, reply.getStringProperty(JmsMessageCodec.HEADER_FEP_STATUS))
 
         val responseText = String(messageCodec.extractPayload(reply), StandardCharsets.US_ASCII)
-        assertEquals("TX0000001001RES:TRANSFER", responseText)
+        assertEquals(String(framedMsg(txId, "RES:TRANSFER"), StandardCharsets.US_ASCII), responseText)
     }
 
     @Test
     fun `JMSReplyTo 헤더가 지정된 경우 고정 응답 큐 대신 해당 TemporaryQueue로 우선 회신한다`() {
         val eaiGuid = "EAI-TEMP-0002"
-        val requestBytes = "TX0000001002INQUIRY".toByteArray(StandardCharsets.US_ASCII)
+        val txId = guid32("OB", 1002)
+        val requestBytes = framedMsg(txId, "INQUIRY")
 
         connectionFactory.createConnection().use { connection ->
             connection.start()
@@ -125,7 +127,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
                 assertEquals(eaiGuid, reply.jmsCorrelationID)
                 assertEquals(JmsMessageCodec.STATUS_OK, reply.getStringProperty(JmsMessageCodec.HEADER_FEP_STATUS))
                 assertEquals(
-                    "TX0000001002RES:INQUIRY",
+                    String(framedMsg(txId, "RES:INQUIRY"), StandardCharsets.US_ASCII),
                     String(messageCodec.extractPayload(reply), StandardCharsets.US_ASCII),
                 )
             }
@@ -138,8 +140,8 @@ class OutboundJmsToTcpBridgeIntegrationTest {
             async(Dispatchers.IO) {
                 val eaiJms = newTestJmsTemplate()
                 val eaiGuid = "EAI-MULTI-${idx.toString().padStart(4, '0')}"
-                val txId = "TX" + (2000 + idx).toString().padStart(10, '0')
-                val requestBytes = "${txId}REVERSE:$idx".toByteArray(StandardCharsets.US_ASCII)
+                val txId = guid32("OB", 2000 + idx)
+                val requestBytes = framedMsg(txId, "REVERSE:$idx")
 
                 eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
                     session.createBytesMessage().apply {
@@ -159,8 +161,8 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         }.awaitAll()
 
         results.forEach { (idx, responseText) ->
-            val expectedTxId = "TX" + (2000 + idx).toString().padStart(10, '0')
-            assertEquals("${expectedTxId}ACK:$idx", responseText)
+            val expectedTxId = guid32("OB", 2000 + idx)
+            assertEquals(String(framedMsg(expectedTxId, "ACK:$idx"), StandardCharsets.US_ASCII), responseText)
         }
 
         waitUntil(timeoutMs = 2000) { bridge.inFlightCount == 0 }
@@ -171,7 +173,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
     fun `대외기관 응답 타임아웃 시 EAI로 TIMEOUT 오류 응답을 즉시 회신하고 세마포어를 반환한다`() = runBlocking {
         val eaiJms = newTestJmsTemplate()
         val eaiGuid = "EAI-TIMEOUT-0003"
-        val requestBytes = "TX0000003001SLOW".toByteArray(StandardCharsets.US_ASCII)
+        val requestBytes = framedMsg(guid32("OB", 3001), "SLOW")
 
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
@@ -200,7 +202,7 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
                 jmsCorrelationID = eaiGuid
-                writeBytes("TX0000004001HOLD".toByteArray(StandardCharsets.US_ASCII))
+                writeBytes(framedMsg(guid32("OB", 4001), "HOLD"))
             }
         }
 
@@ -224,10 +226,11 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         tcpClient.awaitConnected(5.seconds)
 
         val recoveredGuid = "EAI-RECOVER-0005"
+        val recTxId = guid32("OB", 4002)
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
                 jmsCorrelationID = recoveredGuid
-                writeBytes("TX0000004002AFTER_RECONNECT".toByteArray(StandardCharsets.US_ASCII))
+                writeBytes(framedMsg(recTxId, "AFTER_RECONNECT"))
             }
         }
 
@@ -238,9 +241,18 @@ class OutboundJmsToTcpBridgeIntegrationTest {
         assertNotNull(recoveredReply)
         assertEquals(JmsMessageCodec.STATUS_OK, recoveredReply!!.getStringProperty(JmsMessageCodec.HEADER_FEP_STATUS))
         assertEquals(
-            "TX0000004002RES:AFTER_RECONNECT",
+            String(framedMsg(recTxId, "RES:AFTER_RECONNECT"), StandardCharsets.US_ASCII),
             String(messageCodec.extractPayload(recoveredReply), StandardCharsets.US_ASCII),
         )
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000OB${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private fun newTestJmsTemplate(): JmsTemplate = JmsTemplate(connectionFactory).apply {

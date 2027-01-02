@@ -40,9 +40,9 @@ class NettyPersistentTcpServerIntegrationTest {
         server.setInboundFrameListener { frame ->
             serverScope.launch {
                 val reqText = String(frame.payload, StandardCharsets.US_ASCII)
-                val txId = reqText.substring(0, 12)
-                val body = reqText.substring(12)
-                val reply = "${txId}SRV_OK($body)@${frame.channelId}".toByteArray(StandardCharsets.US_ASCII)
+                val txId = reqText.substring(8, 40)
+                val body = reqText.substring(40)
+                val reply = framedMsg(txId, "SRV_OK($body)@${frame.channelId}")
                 server.send(frame.channelId, reply)
             }
         }
@@ -72,15 +72,15 @@ class NettyPersistentTcpServerIntegrationTest {
 
             val resultsA = (1..10).map { idx ->
                 async {
-                    val txId = "VA" + idx.toString().padStart(10, '0')
-                    val res = vanA.send("${txId}A_$idx".toByteArray(StandardCharsets.US_ASCII))
+                    val txId = guid32("VA", idx)
+                    val res = vanA.send(framedMsg(txId, "A_$idx"))
                     txId to String(res, StandardCharsets.US_ASCII)
                 }
             }
             val resultsB = (1..10).map { idx ->
                 async {
-                    val txId = "VB" + idx.toString().padStart(10, '0')
-                    val res = vanB.send("${txId}B_$idx".toByteArray(StandardCharsets.US_ASCII))
+                    val txId = guid32("VB", idx)
+                    val res = vanB.send(framedMsg(txId, "B_$idx"))
                     txId to String(res, StandardCharsets.US_ASCII)
                 }
             }
@@ -89,11 +89,11 @@ class NettyPersistentTcpServerIntegrationTest {
             val resolvedB = resultsB.awaitAll()
 
             val channelIdsA = resolvedA.map { (txId, text) ->
-                assertTrue(text.startsWith("${txId}SRV_OK(A_"), "Unexpected VAN-A response: $text")
+                assertTrue(text.substring(8).startsWith("${txId}SRV_OK(A_"), "Unexpected VAN-A response: $text")
                 text.substringAfter("@")
             }.toSet()
             val channelIdsB = resolvedB.map { (txId, text) ->
-                assertTrue(text.startsWith("${txId}SRV_OK(B_"), "Unexpected VAN-B response: $text")
+                assertTrue(text.substring(8).startsWith("${txId}SRV_OK(B_"), "Unexpected VAN-B response: $text")
                 text.substringAfter("@")
             }.toSet()
 
@@ -166,6 +166,15 @@ class NettyPersistentTcpServerIntegrationTest {
             silentZombieVan.stop()
             server.stop()
         }
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000VN${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {

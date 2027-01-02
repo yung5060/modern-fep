@@ -8,13 +8,14 @@
 --                 └─> fep_logs.tx_log_hot (MergeTree: 순수 EUC-KR 원문 바이트 ZSTD 저장)
 --                       └─> fep_logs.v_tx_log_decoded (Schema-on-Read 바이트 오프셋 슬라이싱 뷰)
 --
--- PoC EUC-KR 고정길이 전문 바이트 오프셋 (ClickHouse substring은 1-indexed 바이트 기준):
---   [0..12)  -> substring(raw_payload,  1, 12) : GUID (ASCII)
---   [12..20) -> substring(raw_payload, 13,  8) : INTERFACE_ID (ASCII)
---   [20..24) -> substring(raw_payload, 21,  4) : RESPONSE_CODE (ASCII)
---   [24..44) -> substring(raw_payload, 25, 20) : CUSTOMER_NAME (EUC-KR 20B)
---   [44..56) -> substring(raw_payload, 45, 12) : AMOUNT (ASCII 12B)
---   [56..)   -> substring(raw_payload, 57)     : MEMO (EUC-KR 가변)
+-- 실무 표준 EUC-KR 고정길이 전문 바이트 오프셋 (ClickHouse substring은 1-indexed 바이트 기준):
+--   [0..8)   -> substring(raw_payload,  1,  8) : TOTAL_LENGTH (ASCII 8B, 헤더 포함 전체 길이)
+--   [8..40)  -> substring(raw_payload,  9, 32) : GUID (ASCII 32B, 날짜·시분초ms 기반)
+--   [40..48) -> substring(raw_payload, 41,  8) : INTERFACE_ID (ASCII 8B)
+--   [48..52) -> substring(raw_payload, 49,  4) : RESPONSE_CODE (ASCII 4B)
+--   [52..72) -> substring(raw_payload, 53, 20) : CUSTOMER_NAME (EUC-KR 20B)
+--   [72..84) -> substring(raw_payload, 73, 12) : AMOUNT (ASCII 12B)
+--   [84..)   -> substring(raw_payload, 85)     : MEMO (EUC-KR 가변)
 -- =============================================================================
 
 CREATE DATABASE IF NOT EXISTS fep_logs;
@@ -97,25 +98,30 @@ SELECT
     elapsed_ms,
     payload_size,
     if(
-        length(raw_payload) >= 56,
-        trimRight(convertCharset(substring(raw_payload, 25, 20), 'EUC-KR', 'UTF-8')),
+        length(raw_payload) >= 8,
+        substring(raw_payload, 1, 8),
+        ''
+    ) AS telegram_length,
+    if(
+        length(raw_payload) >= 84,
+        trimRight(convertCharset(substring(raw_payload, 53, 20), 'EUC-KR', 'UTF-8')),
         ''
     ) AS customer_name,
     if(
-        length(raw_payload) >= 56,
-        substring(raw_payload, 45, 12),
+        length(raw_payload) >= 84,
+        substring(raw_payload, 73, 12),
         ''
     ) AS amount_raw,
     if(
-        length(raw_payload) >= 56,
-        toInt64OrZero(substring(raw_payload, 45, 12)),
+        length(raw_payload) >= 84,
+        toInt64OrZero(substring(raw_payload, 73, 12)),
         0
     ) AS amount,
     if(
-        length(raw_payload) > 56,
-        convertCharset(substring(raw_payload, 57), 'EUC-KR', 'UTF-8'),
+        length(raw_payload) > 84,
+        convertCharset(substring(raw_payload, 85), 'EUC-KR', 'UTF-8'),
         ''
     ) AS memo,
     convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
-    hex(substring(raw_payload, 25, 20)) AS customer_name_euckr_hex
+    hex(substring(raw_payload, 53, 20)) AS customer_name_euckr_hex
 FROM fep_logs.tx_log_hot;

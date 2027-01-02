@@ -234,6 +234,79 @@ class AsyncJmsTxLogPublisherTest {
         }
     }
 
+    @Test
+    fun `대용량 전문 유입 시 건수 여유가 남아있어도 maxBufferBytes 상한 초과분은 즉시 폐기하고 전송 후 예산을 회수한다`() {
+        runBlocking {
+            val registry = SimpleMeterRegistry()
+            val metrics = FepMetrics(registry)
+            val firstStarted = CountDownLatch(1)
+            val releaseBroker = CountDownLatch(1)
+            val oneMb = 1024 * 1024
+
+            val publisher = AsyncJmsTxLogPublisher(
+                queue = FepTxLogProperties.DEFAULT_LOG_QUEUE,
+                transport = TxLogTransport { _, _ ->
+                    firstStarted.countDown()
+                    releaseBroker.await(5, TimeUnit.SECONDS)
+                },
+                bufferCapacity = 100, // 건수 여유는 충분(100건)
+                maxBufferBytes = 2L * oneMb, // 바이트 예산은 2MB로 제한
+                workerThreads = 1,
+                metrics = metrics,
+            )
+
+            try {
+                val largePayload = ByteArray(oneMb) { 0x41 }
+
+                // 1건째(1MB) 적재 후 워커가 블로킹 전송 중 -> 여전히 1MB 예약 유지
+                assertTrue(
+                    publisher.publish(
+                        FepTxLogEvent(
+                            direction = FepTxLogDirection.OUTBOUND_RES,
+                            payload = largePayload,
+                            guid = "BIG000000001",
+                        ),
+                    ),
+                )
+                assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+
+                // 2건째(1MB) -> 누적 2MB <= 2MB 허용
+                assertTrue(
+                    publisher.publish(
+                        FepTxLogEvent(
+                            direction = FepTxLogDirection.OUTBOUND_RES,
+                            payload = largePayload,
+                            guid = "BIG000000002",
+                        ),
+                    ),
+                )
+                assertEquals(2L * oneMb, publisher.bufferedBytes)
+
+                // 3건째(1MB) -> 건수 여유(98건)가 남아있어도 바이트 상한(2MB) 초과로 즉시 Drop!
+                val thirdAccepted = publisher.publish(
+                    FepTxLogEvent(
+                        direction = FepTxLogDirection.OUTBOUND_RES,
+                        payload = largePayload,
+                        guid = "BIG000000003",
+                    ),
+                )
+                assertEquals(false, thirdAccepted, "Event exceeding maxBufferBytes must be dropped immediately")
+                assertEquals(1L, publisher.droppedCount)
+
+                // 브로커 해제 -> 2건 전송 완료 후 bufferedBytes가 정확히 0으로 회수되어야 함
+                releaseBroker.countDown()
+                waitUntil(2_000L) { publisher.publishedCount == 2L && publisher.bufferedBytes == 0L }
+                assertEquals(0L, publisher.bufferedBytes)
+
+                val gaugeBytes = registry.find(FepMetrics.METRIC_TXLOG_BUFFER_BYTES).gauge()?.value()
+                assertEquals(0.0, gaugeBytes)
+            } finally {
+                releaseBroker.countDown()
+                publisher.close()
+            }
+        }
+    }
+
     private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (System.nanoTime() < deadline) {

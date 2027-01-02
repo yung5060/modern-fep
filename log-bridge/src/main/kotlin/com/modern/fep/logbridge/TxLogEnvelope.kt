@@ -11,7 +11,7 @@ import java.util.Base64
  * Kafka 토픽(`fep-tx-raw`)에 `JSONEachRow` 단일 라인 포맷으로 발행되는 거래 로그 Envelope.
  *
  * 설계 원칙:
- * - 공통부 24B(`[0..12) GUID`, `[12..20) INTERFACE_ID`, `[20..24) RESPONSE_CODE`)와
+ * - 실무 금융 표준전문 공통부 52B(`[0..8) TOTAL_LENGTH`, `[8..40) GUID 32B`, `[40..48) INTERFACE_ID`, `[48..52) RESPONSE_CODE`)와
  *   JMS 실행 메타데이터만 구조화한다.
  * - EUC-KR 개별부 본문은 일절 문자열 변환·파싱하지 않고 원문 바이트 그대로 `raw_payload_b64`에 담아
  *   Hot(ClickHouse `base64Decode`) 및 Cold(PyIceberg `base64.b64decode`)에서 바이트 오프셋을 100% 보존한다.
@@ -50,13 +50,16 @@ object TxLogEnvelopeMapper {
     const val HEADER_EVENT_TIME_MS = "FEP_LOG_EVENT_TIME_MS"
     const val HEADER_ELAPSED_MS = "FEP_LOG_ELAPSED_MS"
 
-    private const val GUID_OFFSET = 0
-    private const val GUID_LENGTH = 12
-    private const val INTERFACE_ID_OFFSET = 12
+    private const val TOTAL_LENGTH_OFFSET = 0
+    private const val TOTAL_LENGTH_FIELD_LENGTH = 8
+    private const val GUID_OFFSET = 8
+    private const val GUID_LENGTH = 32
+    private const val INTERFACE_ID_OFFSET = 40
     private const val INTERFACE_ID_LENGTH = 8
-    private const val RESPONSE_CODE_OFFSET = 20
+    private const val RESPONSE_CODE_OFFSET = 48
     private const val RESPONSE_CODE_LENGTH = 4
-    private const val COMMON_HEADER_LENGTH = 24
+    private const val COMMON_HEADER_LENGTH = 52
+    private const val LEGACY_SHORT_GUID_LENGTH = 12
 
     private val base64Encoder = Base64.getEncoder()
 
@@ -95,13 +98,20 @@ object TxLogEnvelopeMapper {
         elapsedMs: Long = -1L,
     ): TxLogEnvelope {
         val guid = headerGuid?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (rawPayload.size >= GUID_LENGTH && isAsciiPrintable(rawPayload, GUID_OFFSET, GUID_LENGTH)) {
-                String(rawPayload, GUID_OFFSET, GUID_LENGTH, StandardCharsets.US_ASCII).trim()
-            } else {
-                ""
+            ?: when {
+                rawPayload.size >= GUID_OFFSET + GUID_LENGTH &&
+                    isAsciiPrintable(rawPayload, GUID_OFFSET, GUID_LENGTH) ->
+                    String(rawPayload, GUID_OFFSET, GUID_LENGTH, StandardCharsets.US_ASCII).trim()
+
+                rawPayload.size >= LEGACY_SHORT_GUID_LENGTH &&
+                    isAsciiPrintable(rawPayload, 0, LEGACY_SHORT_GUID_LENGTH) ->
+                    String(rawPayload, 0, LEGACY_SHORT_GUID_LENGTH, StandardCharsets.US_ASCII).trim()
+
+                else -> ""
             }
 
         val hasFixedCommonHeader = rawPayload.size >= COMMON_HEADER_LENGTH &&
+            isAsciiPrintable(rawPayload, TOTAL_LENGTH_OFFSET, TOTAL_LENGTH_FIELD_LENGTH) &&
             isAsciiPrintable(rawPayload, INTERFACE_ID_OFFSET, INTERFACE_ID_LENGTH + RESPONSE_CODE_LENGTH)
 
         val interfaceId = if (hasFixedCommonHeader) {

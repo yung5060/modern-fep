@@ -25,21 +25,25 @@ def build_fixed_euckr_telegram(
     amount: int,
     memo: str,
 ) -> bytes:
-    buf = bytearray(b" " * 56)
-    buf[0:12] = guid.encode("ascii").ljust(12, b" ")[:12]
-    buf[12:20] = interface_id.encode("ascii").ljust(8, b" ")[:8]
-    buf[20:24] = response_code.encode("ascii").ljust(4, b" ")[:4]
+    memo_bytes = memo.encode("euc-kr")
+    total_size = 84 + len(memo_bytes)
+    buf = bytearray(b" " * total_size)
+    buf[0:8] = str(total_size).zfill(8).encode("ascii")
+    buf[8:40] = guid.encode("ascii").ljust(32, b" ")[:32]
+    buf[40:48] = interface_id.encode("ascii").ljust(8, b" ")[:8]
+    buf[48:52] = response_code.encode("ascii").ljust(4, b" ")[:4]
     cname_bytes = customer_name.encode("euc-kr")
-    buf[24 : 24 + len(cname_bytes)] = cname_bytes
-    buf[44:56] = str(amount).zfill(12).encode("ascii")
-    buf.extend(memo.encode("euc-kr"))
+    buf[52 : 52 + len(cname_bytes)] = cname_bytes
+    buf[72:84] = str(amount).zfill(12).encode("ascii")
+    buf[84:] = memo_bytes
     return bytes(buf)
 
 
 class ColdLoaderSchemaTest(unittest.TestCase):
     def test_parse_and_arrow_conversion_preserves_euckr_bytes(self) -> None:
+        guid = "20270102160000001VNCOLD000000001"
         raw = build_fixed_euckr_telegram(
-            guid="COLD00000001",
+            guid=guid,
             interface_id="CARD_AUT",
             response_code="0000",
             customer_name="최지우",
@@ -49,7 +53,7 @@ class ColdLoaderSchemaTest(unittest.TestCase):
         envelope = {
             "event_time_ms": 1798795763985,
             "ingested_time_ms": 1798795771391,
-            "guid": "COLD00000001",
+            "guid": guid,
             "interface_id": "CARD_AUT",
             "response_code": "0000",
             "direction": "INBOUND_RES",
@@ -60,7 +64,7 @@ class ColdLoaderSchemaTest(unittest.TestCase):
         }
 
         row = parse_kafka_envelope(json.dumps(envelope).encode("utf-8"))
-        self.assertEqual(row["guid"], "COLD00000001")
+        self.assertEqual(row["guid"], guid)
         self.assertEqual(row["event_date"], "2027-01-01")
         self.assertEqual(row["raw_payload"], raw)
 
@@ -69,6 +73,7 @@ class ColdLoaderSchemaTest(unittest.TestCase):
         stored_bytes = arrow_tbl["raw_payload"][0].as_py()
         self.assertEqual(stored_bytes, raw)
 
+        self.assertEqual(stored_bytes[0:8].decode("ascii"), str(len(raw)).zfill(8))
         self.assertEqual(slice_euckr_bytes(stored_bytes, CUSTOMER_NAME_OFFSET, CUSTOMER_NAME_LENGTH), "최지우")
         self.assertEqual(slice_amount(stored_bytes), 240000)
         self.assertEqual(slice_euckr_bytes(stored_bytes, MEMO_OFFSET, -1), "할부승인완료")

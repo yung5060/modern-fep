@@ -26,7 +26,7 @@
 ## 3. 확정된 TCP/IP 연결 유지형 아키텍처 (1차: 대외기관 접속용 TCP Client)
 
 - **패키지 구조**
-  - `com.modern.fep.tcp.protocol`: `FramingStrategy`(기본 `AsciiLengthFieldFramingStrategy` — 4바이트 ASCII 숫자 길이 헤더, 헤더 포함/미포함 설정 가능), `CorrelationIdExtractor`(기본 `FixedOffsetCorrelationIdExtractor`), `HeartbeatProtocol`(기본 `FixedPayloadHeartbeatProtocol`), `FixedLengthTelegramLayout`(PoC EUC-KR 고정길이 24B 공통부 + 24B~ EUC-KR 개별부 레이아웃 규격: `[0..12) GUID`, `[12..20) INTERFACE_ID`, `[20..24) RESPONSE_CODE`, `[24..44) CUSTOMER_NAME(EUC-KR 20B)`, `[44..56) AMOUNT(12B)`, `[56..) MEMO(EUC-KR)`)
+  - `com.modern.fep.tcp.protocol`: `FramingStrategy`(기본 `AsciiLengthFieldFramingStrategy` — 8바이트 ASCII 전체 전문길이 헤더, `lengthIncludesHeader=true`, `stripLengthHeader=false` 원문 보존, 기본 안전 상한 10MB), `CorrelationIdExtractor`(기본 `FixedOffsetCorrelationIdExtractor(offset=8, length=32)`), `HeartbeatProtocol`(기본 `FixedPayloadHeartbeatProtocol` — `PING`/`PONG` 및 길이 헤더 포함 형태 자동 인식), `FixedLengthTelegramLayout`(실무 금융 표준 EUC-KR 52B 공통부 + 32B 고정 개별부 + 가변 메모: `[0..8) TOTAL_LENGTH`, `[8..40) GUID 32B(yyyyMMddHHmmssSSS+채널2+태그4+순번9)`, `[40..48) INTERFACE_ID`, `[48..52) RESPONSE_CODE`, `[52..72) CUSTOMER_NAME(EUC-KR 20B)`, `[72..84) AMOUNT(12B)`, `[84..) MEMO(EUC-KR)`)
   - `com.modern.fep.tcp.exception`: `FepTcpException` 계층 (`FepNotConnectedException`, `FepConnectionClosedException`, `FepRequestTimeoutException`, `FepDuplicateCorrelationIdException`, `FepFrameException`)
   - `com.modern.fep.tcp.client`: `FepTcpClient`, `NettyPersistentTcpClient`(Netty 4.2 `MultiThreadIoEventLoopGroup` + `NioIoHandler` + Kotlin Coroutines), `PendingRequestRegistry`, `ExponentialBackoffPolicy`, `ConnectionState`, `FepTcpClientProperties`, `FepTcpClientConfiguration`
 - **통신 및 동시성 모델**

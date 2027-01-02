@@ -16,9 +16,10 @@ class TxLogEnvelopeMapperTest {
     private val objectMapper = jsonMapper { addModule(kotlinModule()) }
 
     @Test
-    fun `24바이트 공통부만 슬라이싱하고 EUC-KR 본문 바이트를 Base64 원형 그대로 보존하며 JSONEachRow로 직렬화한다`() {
+    fun `52바이트 공통부만 슬라이싱하고 EUC-KR 본문 바이트를 Base64 원형 그대로 보존하며 JSONEachRow로 직렬화한다`() {
+        val guid = "20270102160000123OBBRG0000000001"
         val raw = buildFixedEucKrTelegram(
-            guid = "BRG000000001",
+            guid = guid,
             interfaceId = "CARD_AUT",
             responseCode = "0000",
             customerName = "홍길동",
@@ -29,14 +30,14 @@ class TxLogEnvelopeMapperTest {
         val envelope = TxLogEnvelopeMapper.fromRawBytes(
             rawPayload = raw,
             direction = "OUTBOUND_RES",
-            headerGuid = "BRG000000001",
+            headerGuid = guid,
             channelId = "ch-01",
             eventTimeMs = 1_700_000_000_123L,
             ingestedTimeMs = 1_700_000_000_130L,
             elapsedMs = 14L,
         )
 
-        assertEquals("BRG000000001", envelope.guid)
+        assertEquals(guid, envelope.guid)
         assertEquals("CARD_AUT", envelope.interfaceId)
         assertEquals("0000", envelope.responseCode)
         assertEquals("OUTBOUND_RES", envelope.direction)
@@ -44,12 +45,14 @@ class TxLogEnvelopeMapperTest {
         assertEquals(14L, envelope.elapsedMs)
         assertEquals(raw.size, envelope.payloadSize)
 
-        // Base64 복원 시 EUC-KR 원문 바이트 오프셋이 1바이트도 밀리지 않아야 한다
+        // Base64 복원 시 8B 길이필드 + 32B GUID + EUC-KR 원문 바이트 오프셋이 1바이트도 밀리지 않아야 한다
         val decodedBytes = Base64.getDecoder().decode(envelope.rawPayloadB64)
         assertArrayEquals(raw, decodedBytes)
-        assertEquals("홍길동", String(decodedBytes, 24, 20, eucKr).trimEnd())
-        assertEquals("000000050000", String(decodedBytes, 44, 12, StandardCharsets.US_ASCII))
-        assertEquals("브릿지원문보존", String(decodedBytes, 56, decodedBytes.size - 56, eucKr))
+        assertEquals(raw.size.toString().padStart(8, '0'), String(decodedBytes, 0, 8, StandardCharsets.US_ASCII))
+        assertEquals(guid, String(decodedBytes, 8, 32, StandardCharsets.US_ASCII))
+        assertEquals("홍길동", String(decodedBytes, 52, 20, eucKr).trimEnd())
+        assertEquals("000000050000", String(decodedBytes, 72, 12, StandardCharsets.US_ASCII))
+        assertEquals("브릿지원문보존", String(decodedBytes, 84, decodedBytes.size - 84, eucKr))
 
         // 단일 라인 JSONEachRow + snake_case 필드명 확인
         val json = String(objectMapper.writeValueAsBytes(envelope), StandardCharsets.UTF_8)
@@ -57,7 +60,7 @@ class TxLogEnvelopeMapperTest {
         val tree = objectMapper.readTree(json)
         assertEquals(1_700_000_000_123L, tree["event_time_ms"].asLong())
         assertEquals(1_700_000_000_130L, tree["ingested_time_ms"].asLong())
-        assertEquals("BRG000000001", tree["guid"].asString())
+        assertEquals(guid, tree["guid"].asString())
         assertEquals("CARD_AUT", tree["interface_id"].asString())
         assertEquals("0000", tree["response_code"].asString())
         assertEquals("OUTBOUND_RES", tree["direction"].asString())
@@ -68,7 +71,7 @@ class TxLogEnvelopeMapperTest {
     }
 
     @Test
-    fun `24바이트 미만 짧은 전문이나 레거시 포맷도 예외 없이 원문 바이트를 보존한다`() {
+    fun `52바이트 미만 짧은 전문이나 레거시 포맷도 예외 없이 원문 바이트를 보존한다`() {
         val shortRaw = "SHORT1234567OK".toByteArray(StandardCharsets.US_ASCII)
 
         val envelope = TxLogEnvelopeMapper.fromRawBytes(
@@ -93,13 +96,15 @@ class TxLogEnvelopeMapperTest {
         memo: String,
     ): ByteArray {
         val memoBytes = memo.toByteArray(eucKr)
-        val result = ByteArray(56 + memoBytes.size) { 0x20 }
-        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
-        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 12)
-        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 20)
-        customerName.toByteArray(eucKr).copyInto(result, 24)
-        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 44)
-        memoBytes.copyInto(result, 56)
+        val totalSize = 84 + memoBytes.size
+        val result = ByteArray(totalSize) { 0x20 }
+        totalSize.toString().padStart(8, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
+        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 8)
+        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 40)
+        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 48)
+        customerName.toByteArray(eucKr).copyInto(result, 52)
+        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 72)
+        memoBytes.copyInto(result, 84)
         return result
     }
 }

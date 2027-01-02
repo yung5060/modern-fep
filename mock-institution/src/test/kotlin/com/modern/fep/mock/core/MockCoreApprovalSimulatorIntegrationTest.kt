@@ -44,34 +44,39 @@ class MockCoreApprovalSimulatorIntegrationTest {
         runBlocking {
         val jms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
 
+        val g1 = "20270102160000001VNTEST000000001"
+        val g2 = "20270102160000002VNTEST000000002"
+        val g3 = "20270102160000003VNTEST000000003"
+        val g4 = "20270102160000004VNTEST000000004"
+
         // 1) 일반 승인 요청
-        sendInboundRequest(jms, "VN0000000001", "ch-van-01", "VN0000000001AUTH:10000")
-        val okReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'VN0000000001'")
+        sendInboundRequest(jms, g1, "ch-van-01", "${g1}AUTH:10000")
+        val okReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$g1'")
         assertNotNull(okReply)
         assertTrue(okReply!!.jmsExpiration > 0L, "Expected positive JMSExpiration on mock core inbound reply")
         assertEquals("ch-van-01", okReply.getStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID))
-        assertEquals("VN0000000001APPROVED:AUTH:10000", readBytesText(okReply as BytesMessage))
+        assertEquals("${g1}APPROVED:AUTH:10000", readBytesText(okReply as BytesMessage))
 
         // 2) DELAY:<ms>: 지연 승인 요청
         val startedAt = System.nanoTime()
-        sendInboundRequest(jms, "VN0000000002", "ch-van-02", "VN0000000002DELAY:120:AUTH:20000")
-        val delayedReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'VN0000000002'")
+        sendInboundRequest(jms, g2, "ch-van-02", "${g2}DELAY:120:AUTH:20000")
+        val delayedReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$g2'")
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
         assertNotNull(delayedReply)
         assertEquals("ch-van-02", delayedReply!!.getStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID))
-        assertEquals("VN0000000002APPROVED:AUTH:20000", readBytesText(delayedReply as BytesMessage))
+        assertEquals("${g2}APPROVED:AUTH:20000", readBytesText(delayedReply as BytesMessage))
         assertTrue(elapsedMs >= 90L, "Expected delay >= 90ms, took ${elapsedMs}ms")
 
         // 3) DECLINE 거절 요청
-        sendInboundRequest(jms, "VN0000000003", "ch-van-03", "VN0000000003DECLINE:LIMIT")
-        val declineReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'VN0000000003'")
+        sendInboundRequest(jms, g3, "ch-van-03", "${g3}DECLINE:LIMIT")
+        val declineReply = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$g3'")
         assertNotNull(declineReply)
-        assertEquals("VN0000000003DECLINED:DECLINE:LIMIT", readBytesText(declineReply as BytesMessage))
+        assertEquals("${g3}DECLINED:DECLINE:LIMIT", readBytesText(declineReply as BytesMessage))
 
         // 4) DROP 무응답 요청
         val shortJms = JmsTemplate(connectionFactory).apply { receiveTimeout = 300L }
-        sendInboundRequest(shortJms, "VN0000000004", "ch-van-04", "VN0000000004DROP_TEST")
-        val droppedReply = shortJms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'VN0000000004'")
+        sendInboundRequest(shortJms, g4, "ch-van-04", "${g4}DROP_TEST")
+        val droppedReply = shortJms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$g4'")
         assertNull(droppedReply)
 
         waitUntil(timeoutMs = 2000) { simulator.snapshot().droppedRequests >= 1L }
@@ -107,25 +112,32 @@ class MockCoreApprovalSimulatorIntegrationTest {
                 assertTrue(req.jmsExpiration > 0L, "Expected positive JMSExpiration on mock core outbound request")
                 val corrId = req.jmsCorrelationID
                 val reqText = readBytesText(req as BytesMessage)
+                val bodyWithoutLen = reqText.substring(FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH)
+                val replyBytes = FixedLengthEucKrTelegram.wrapWithTotalLength(
+                    "${bodyWithoutLen}_RES".toByteArray(StandardCharsets.UTF_8),
+                )
                 jms.send("FEP.OUTBOUND.RES.Q") { session ->
                     session.createBytesMessage().apply {
                         jmsCorrelationID = corrId
                         setStringProperty("FEP_STATUS", "OK")
-                        writeBytes("${reqText}_RES".toByteArray(StandardCharsets.UTF_8))
+                        writeBytes(replyBytes)
                     }
                 }
             }
+
+            val obGuid77 = "20270102160000077OBTEST000000077"
+            val obGuid78 = "20270102160000078OBTEST000000078"
 
             // 1) 정상 당발 왕복 (200 OK)
             webClient.post()
                 .uri("/api/core/outbound/send")
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(CoreOutboundSendRequest(txId = "OB0000000077", body = "TRANSFER:50000", timeoutMs = 3000))
+                .bodyValue(CoreOutboundSendRequest(txId = obGuid77, body = "TRANSFER:50000", timeoutMs = 3000))
                 .exchange()
                 .expectStatus().isOk
                 .expectBody()
-                .jsonPath("$.txId").isEqualTo("OB0000000077")
-                .jsonPath("$.response").isEqualTo("OB0000000077TRANSFER:50000_RES")
+                .jsonPath("$.txId").isEqualTo(obGuid77)
+                .jsonPath("$.response").isEqualTo("${obGuid77}TRANSFER:50000_RES")
                 .jsonPath("$.fepStatus").isEqualTo("OK")
 
             fepResponder.join()
@@ -134,7 +146,7 @@ class MockCoreApprovalSimulatorIntegrationTest {
             webClient.post()
                 .uri("/api/core/outbound/send")
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(CoreOutboundSendRequest(txId = "OB0000000078", body = "DROP", timeoutMs = 250))
+                .bodyValue(CoreOutboundSendRequest(txId = obGuid78, body = "DROP", timeoutMs = 250))
                 .exchange()
                 .expectStatus().isEqualTo(504)
                 .expectBody()
@@ -147,9 +159,13 @@ class MockCoreApprovalSimulatorIntegrationTest {
         runBlocking {
             val jms = JmsTemplate(connectionFactory).apply { receiveTimeout = 3_000L }
 
+            val fx101 = "20270102160000101VNFX00000000101"
+            val fx102 = "20270102160000102VNFX00000000102"
+            val ob199 = "20270102160000199OBFX00000000199"
+
             // 1) 타발 EUC-KR 고정길이 정상 승인 -> 0000 응답 및 한글 바이트 원형 보존
             val reqOk = FixedLengthEucKrTelegram.encode(
-                guid = "FX0000000101",
+                guid = fx101,
                 interfaceId = "CARD_AUT",
                 customerName = "홍길동",
                 amount = 32_500L,
@@ -157,23 +173,23 @@ class MockCoreApprovalSimulatorIntegrationTest {
             )
             jms.send("FEP.INBOUND.REQ.Q") { session ->
                 session.createBytesMessage().apply {
-                    jmsCorrelationID = "FX0000000101"
+                    jmsCorrelationID = fx101
                     setStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID, "ch-fixed-1")
                     writeBytes(reqOk)
                 }
             }
-            val resOkMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'FX0000000101'") as BytesMessage
+            val resOkMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$fx101'") as BytesMessage
             val resOkBytes = ByteArray(resOkMsg.bodyLength.toInt()).also { resOkMsg.readBytes(it) }
             val decodedOk = FixedLengthEucKrTelegram.decodeOrNull(resOkBytes)
             assertNotNull(decodedOk)
             assertEquals("0000", decodedOk!!.responseCode)
             assertEquals("홍길동", decodedOk.customerName)
-            assertEquals("000000032500", decodedOk.amountAtByte44)
+            assertEquals("000000032500", decodedOk.amountAtByte72)
             assertEquals("편의점결제", decodedOk.memo)
 
             // 2) 타발 EUC-KR 고정길이 거절(DECLINE) -> 9001 응답
             val reqDecline = FixedLengthEucKrTelegram.encode(
-                guid = "FX0000000102",
+                guid = fx102,
                 interfaceId = "CARD_AUT",
                 customerName = "이영희",
                 amount = 999_000L,
@@ -181,12 +197,12 @@ class MockCoreApprovalSimulatorIntegrationTest {
             )
             jms.send("FEP.INBOUND.REQ.Q") { session ->
                 session.createBytesMessage().apply {
-                    jmsCorrelationID = "FX0000000102"
+                    jmsCorrelationID = fx102
                     setStringProperty(MockCoreApprovalSimulator.HEADER_FEP_SOURCE_CHANNEL_ID, "ch-fixed-2")
                     writeBytes(reqDecline)
                 }
             }
-            val resDeclineMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = 'FX0000000102'") as BytesMessage
+            val resDeclineMsg = jms.receiveSelected("FEP.INBOUND.RES.Q", "JMSCorrelationID = '$fx102'") as BytesMessage
             val resDeclineBytes = ByteArray(resDeclineMsg.bodyLength.toInt()).also { resDeclineMsg.readBytes(it) }
             val decodedDecline = FixedLengthEucKrTelegram.decodeOrNull(resDeclineBytes)
             assertEquals("9001", decodedDecline?.responseCode)
@@ -214,7 +230,7 @@ class MockCoreApprovalSimulatorIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(
                     FixedTelegramSendRequest(
-                        txId = "OB0000000199",
+                        txId = ob199,
                         interfaceId = "BANK_TRF",
                         customerName = "김신한",
                         amount = 75_000L,
@@ -225,13 +241,13 @@ class MockCoreApprovalSimulatorIntegrationTest {
                 .exchange()
                 .expectStatus().isOk
                 .expectBody()
-                .jsonPath("$.txId").isEqualTo("OB0000000199")
+                .jsonPath("$.txId").isEqualTo(ob199)
                 .jsonPath("$.fepStatus").isEqualTo("OK")
                 .jsonPath("$.decoded.responseCode").isEqualTo("0000")
                 .jsonPath("$.decoded.interfaceId").isEqualTo("BANK_TRF")
                 .jsonPath("$.decoded.customerName").isEqualTo("김신한")
                 .jsonPath("$.decoded.amount").isEqualTo(75_000)
-                .jsonPath("$.decoded.amountAtByte44").isEqualTo("000000075000")
+                .jsonPath("$.decoded.amountAtByte72").isEqualTo("000000075000")
                 .jsonPath("$.decoded.memo").isEqualTo("체크계좌출금")
 
             fepEcho.join()

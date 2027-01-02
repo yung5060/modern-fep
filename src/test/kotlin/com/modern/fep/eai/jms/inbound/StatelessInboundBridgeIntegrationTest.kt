@@ -57,13 +57,13 @@ class StatelessInboundBridgeIntegrationTest {
                 val correlationId = reqMsg.jmsCorrelationID
                 val payload = messageCodec.extractPayload(reqMsg)
                 val reqText = String(payload, StandardCharsets.US_ASCII)
-                val txId = reqText.substring(0, 12)
-                val body = reqText.substring(12)
+                val txId = reqText.substring(8, 40)
+                val body = reqText.substring(40)
 
                 coreScope.launch {
                     val seq = body.substringAfter(":").toInt()
                     delay(((16 - seq) * 5L).coerceAtLeast(5L).milliseconds)
-                    val responseBytes = "${txId}APPROVED($body)".toByteArray(StandardCharsets.US_ASCII)
+                    val responseBytes = framedMsg(txId, "APPROVED($body)")
                     coreJms.send(FepInboundEaiJmsProperties.DEFAULT_RESPONSE_QUEUE) { session ->
                         session.createBytesMessage().apply {
                             if (!correlationId.isNullOrBlank()) {
@@ -106,26 +106,26 @@ class StatelessInboundBridgeIntegrationTest {
 
             val tasksA = (1..15).map { idx ->
                 async {
-                    val txId = "IA" + idx.toString().padStart(10, '0')
-                    val res = vanA.send("${txId}VANA:$idx".toByteArray(StandardCharsets.US_ASCII))
+                    val txId = guid32("IA", idx)
+                    val res = vanA.send(framedMsg(txId, "VANA:$idx"))
                     idx to String(res, StandardCharsets.US_ASCII)
                 }
             }
             val tasksB = (1..15).map { idx ->
                 async {
-                    val txId = "IB" + idx.toString().padStart(10, '0')
-                    val res = vanB.send("${txId}VANB:$idx".toByteArray(StandardCharsets.US_ASCII))
+                    val txId = guid32("IB", idx)
+                    val res = vanB.send(framedMsg(txId, "VANB:$idx"))
                     idx to String(res, StandardCharsets.US_ASCII)
                 }
             }
 
             tasksA.awaitAll().forEach { (idx, resText) ->
-                val expectedId = "IA" + idx.toString().padStart(10, '0')
-                assertEquals("${expectedId}APPROVED(VANA:$idx)", resText)
+                val expectedId = guid32("IA", idx)
+                assertEquals(String(framedMsg(expectedId, "APPROVED(VANA:$idx)"), StandardCharsets.US_ASCII), resText)
             }
             tasksB.awaitAll().forEach { (idx, resText) ->
-                val expectedId = "IB" + idx.toString().padStart(10, '0')
-                assertEquals("${expectedId}APPROVED(VANB:$idx)", resText)
+                val expectedId = guid32("IB", idx)
+                assertEquals(String(framedMsg(expectedId, "APPROVED(VANB:$idx)"), StandardCharsets.US_ASCII), resText)
             }
 
             assertTrue(bridge.forwardedToEaiCount >= beforeForwarded + 30)
@@ -137,6 +137,15 @@ class StatelessInboundBridgeIntegrationTest {
             vanA.stop()
             vanB.stop()
         }
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000VN${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {

@@ -61,12 +61,12 @@ class FepPrometheusMetricsIntegrationTest {
             try {
                 // 1) 당발 실제 거래 1건 실행 -> client requests & histogram duration 기록
                 tcpClient.awaitConnected(5.seconds)
-                tcpClient.send("MT0000000001PING_OUT".toByteArray(StandardCharsets.US_ASCII))
+                tcpClient.send("0000004820270102160000001OBMT00000000001PING_OUT".toByteArray(StandardCharsets.US_ASCII))
 
                 // 2) 타발 실제 거래 1건 실행 -> server connections & frames 기록
                 mockVan.start()
                 mockVan.awaitConnected(5.seconds)
-                mockVan.send("MT0000000002PING_IN".toByteArray(StandardCharsets.US_ASCII))
+                mockVan.send("0000004720270102160000002VNMT00000000002PING_IN".toByteArray(StandardCharsets.US_ASCII))
 
                 // 3) GET /actuator/health 검증
                 webClient.get()

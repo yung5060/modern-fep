@@ -119,11 +119,19 @@ class MockExternalTcpServer(
                     }
                     pipeline.addLast(
                         "frameDecoder",
-                        MockAsciiLengthFrameDecoder(cfg.lengthFieldLength, cfg.lengthIncludesHeader),
+                        MockAsciiLengthFrameDecoder(
+                            lengthFieldLength = cfg.lengthFieldLength,
+                            lengthIncludesHeader = cfg.lengthIncludesHeader,
+                            stripLengthHeader = cfg.stripLengthHeader,
+                        ),
                     )
                     pipeline.addLast(
                         "frameEncoder",
-                        MockAsciiLengthFrameEncoder(cfg.lengthFieldLength, cfg.lengthIncludesHeader),
+                        MockAsciiLengthFrameEncoder(
+                            lengthFieldLength = cfg.lengthFieldLength,
+                            lengthIncludesHeader = cfg.lengthIncludesHeader,
+                            stripLengthHeader = cfg.stripLengthHeader,
+                        ),
                     )
                     pipeline.addLast("mockExternalHandler", MockExternalInboundHandler())
                 }
@@ -215,7 +223,7 @@ class MockExternalTcpServer(
 
         override fun channelRead0(ctx: ChannelHandlerContext, msg: ByteArray) {
             val channelId = ctx.channel().id().asShortText()
-            if (msg.contentEquals(PING_BYTES)) {
+            if (MockAsciiLengthFrameDecoder.matchesHeartbeatPayload(msg, PING_BYTES)) {
                 receivedHeartbeats.incrementAndGet()
                 if (respondToHeartbeat.get()) {
                     ctx.writeAndFlush(PONG_BYTES.copyOf())
@@ -228,7 +236,7 @@ class MockExternalTcpServer(
 
             receivedRequests.incrementAndGet()
 
-            // PoC EUC-KR 고정길이 전문([20..24) == "REQ ")인 경우 바이트 원형 그대로 보존하여 응답한다.
+            // 실무 표준 EUC-KR 고정길이 전문([48..52) == "REQ ")인 경우 바이트 원형 그대로 보존하여 응답한다.
             if (FixedLengthEucKrTelegram.isFixedLengthRequest(msg)) {
                 val txId = FixedLengthEucKrTelegram.extractGuid(msg)
                 val memo = FixedLengthEucKrTelegram.extractMemo(msg)
@@ -274,8 +282,17 @@ class MockExternalTcpServer(
             }
 
             val text = String(msg, StandardCharsets.UTF_8)
-            val txId = if (text.length >= 12) text.substring(0, 12) else ""
-            val body = if (text.length >= 12) text.substring(12) else text
+            val hasLenPrefix = !properties.server.stripLengthHeader &&
+                msg.size >= FixedLengthEucKrTelegram.GUID_OFFSET + FixedLengthEucKrTelegram.GUID_LENGTH &&
+                MockAsciiLengthFrameDecoder.hasEmbeddedLengthHeader(
+                    msg,
+                    properties.server.lengthFieldLength,
+                    properties.server.lengthIncludesHeader,
+                )
+            val guidStart = if (hasLenPrefix) FixedLengthEucKrTelegram.GUID_OFFSET else 0
+            val guidEnd = guidStart + FixedLengthEucKrTelegram.GUID_LENGTH
+            val txId = if (text.length >= guidEnd) text.substring(guidStart, guidEnd) else ""
+            val body = if (text.length >= guidEnd) text.substring(guidEnd) else text
 
             logger.debug("MockExternalTcpServer received on channelId={}: '{}'", channelId, text)
 
@@ -295,12 +312,14 @@ class MockExternalTcpServer(
                     val parts = body.split(":", limit = 3)
                     val delayMs = parts.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: defaultDelayMs.get()
                     val innerBody = parts.getOrNull(2) ?: ""
-                    val replyBytes = "${txId}RES:$innerBody".toByteArray(StandardCharsets.UTF_8)
+                    val rawReply = "${txId}RES:$innerBody".toByteArray(StandardCharsets.UTF_8)
+                    val replyBytes = if (hasLenPrefix) FixedLengthEucKrTelegram.wrapWithTotalLength(rawReply) else rawReply
                     scheduleReply(ctx, replyBytes, delayMs)
                 }
 
                 else -> {
-                    val replyBytes = "${txId}RES:$body".toByteArray(StandardCharsets.UTF_8)
+                    val rawReply = "${txId}RES:$body".toByteArray(StandardCharsets.UTF_8)
+                    val replyBytes = if (hasLenPrefix) FixedLengthEucKrTelegram.wrapWithTotalLength(rawReply) else rawReply
                     scheduleReply(ctx, replyBytes, defaultDelayMs.get())
                 }
             }

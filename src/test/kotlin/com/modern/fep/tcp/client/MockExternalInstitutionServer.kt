@@ -111,7 +111,7 @@ class MockExternalInstitutionServer(
         }
 
         override fun channelRead0(ctx: ChannelHandlerContext, msg: ByteArray) {
-            if (msg.contentEquals(FixedPayloadHeartbeatProtocol.DEFAULT_REQUEST_PAYLOAD)) {
+            if (FixedPayloadHeartbeatProtocol.matchesPayload(msg, FixedPayloadHeartbeatProtocol.DEFAULT_REQUEST_PAYLOAD)) {
                 receivedHeartbeatCount.incrementAndGet()
                 if (respondToHeartbeat) {
                     ctx.writeAndFlush(FixedPayloadHeartbeatProtocol.DEFAULT_RESPONSE_PAYLOAD.copyOf())

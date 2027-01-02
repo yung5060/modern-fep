@@ -11,22 +11,29 @@ import io.netty.handler.codec.MessageToByteEncoder
 import java.nio.charset.StandardCharsets
 
 /**
- * 금융권 FEP에서 가장 널리 쓰이는 ASCII 숫자 길이 헤더 기반 프레이밍 전략.
+ * 금융권 FEP 표준전문 ASCII 숫자 길이 헤더 기반 프레이밍 전략.
  *
- * 예: `lengthFieldLength = 4`, `lengthIncludesHeader = false`인 경우
- * 16바이트 본문은 `"0016" + <16 bytes payload>` 형태로 송수신된다.
- * `lengthIncludesHeader = true`인 경우 `"0020" + <16 bytes payload>` 형태가 된다.
+ * 기본값(실무 금융 표준전문 방식):
+ * - `lengthFieldLength = 8`, `lengthIncludesHeader = true`, `stripLengthHeader = false`
+ * - 전문의 첫 번째 필드(`[0..8)`)가 **8바이트 ASCII 전체 전문 길이**이며,
+ *   디코딩 시 길이 필드를 제거하지 않고 원문 바이트 그대로 애플리케이션/JMS/로그 계층으로 전달한다.
+ * - 송신 시 페이로드 앞 8바이트가 이미 자신의 길이와 일치하는 ASCII 숫자 헤더이면 중복 부착하지 않고 그대로 전송하며,
+ *   Heartbeat(`PING`/`PONG`) 등 길이 헤더가 없는 짧은 제어 전문에는 자동으로 8바이트 길이 헤더를 부착한다.
+ *
+ * `stripLengthHeader = true`로 설정하면 기존처럼 디코딩 시 길이 헤더를 제거하고 송신 시 항상 길이 헤더를 부착한다.
  *
  * TCP 패킷 분할(Half-Packet)과 패킷 병합(Sticky-Packet)을 Netty [ByteToMessageDecoder]로 안전하게 처리한다.
  *
- * @property lengthFieldLength ASCII 숫자 길이 헤더의 바이트 수 (기본 4바이트, 1..9 범위)
- * @property lengthIncludesHeader 길이 필드 값에 길이 헤더 자체의 바이트 수를 포함하는지 여부
- * @property maxFrameLength 허용할 최대 본문(payload) 바이트 크기
+ * @property lengthFieldLength ASCII 숫자 길이 헤더의 바이트 수 (기본 8바이트, 1..9 범위)
+ * @property lengthIncludesHeader 길이 필드 값에 길이 헤더 자체의 바이트 수를 포함하는지 여부 (기본 true)
+ * @property maxFrameLength 허용할 최대 프레임(또는 본문) 바이트 크기
+ * @property stripLengthHeader 디코딩 시 길이 헤더를 제거할지 여부 (기본 false — 원문 앞 8B 길이 필드 보존)
  */
 class AsciiLengthFieldFramingStrategy(
     val lengthFieldLength: Int = DEFAULT_LENGTH_FIELD_LENGTH,
-    val lengthIncludesHeader: Boolean = false,
-    val maxFrameLength: Int = maxPayloadSizeForDigits(lengthFieldLength, lengthIncludesHeader),
+    val lengthIncludesHeader: Boolean = DEFAULT_LENGTH_INCLUDES_HEADER,
+    val stripLengthHeader: Boolean = DEFAULT_STRIP_LENGTH_HEADER,
+    val maxFrameLength: Int = maxFrameSizeForDigits(lengthFieldLength, lengthIncludesHeader, stripLengthHeader),
 ) : FramingStrategy {
 
     private val maxEncodedLength: Int = maxEncodedValueForDigits(lengthFieldLength)
@@ -35,10 +42,10 @@ class AsciiLengthFieldFramingStrategy(
         require(lengthFieldLength in 1..9) {
             "lengthFieldLength must be between 1 and 9, but was $lengthFieldLength"
         }
-        val maxPossiblePayload = maxPayloadSizeForDigits(lengthFieldLength, lengthIncludesHeader)
-        require(maxFrameLength in 1..maxPossiblePayload) {
-            "maxFrameLength must be between 1 and $maxPossiblePayload for lengthFieldLength=$lengthFieldLength " +
-                "(lengthIncludesHeader=$lengthIncludesHeader), but was $maxFrameLength"
+        val maxPossible = maxFrameSizeForDigits(lengthFieldLength, lengthIncludesHeader, stripLengthHeader)
+        require(maxFrameLength in 1..maxPossible) {
+            "maxFrameLength must be between 1 and $maxPossible for lengthFieldLength=$lengthFieldLength " +
+                "(lengthIncludesHeader=$lengthIncludesHeader, stripLengthHeader=$stripLengthHeader), but was $maxFrameLength"
         }
     }
 
@@ -46,6 +53,7 @@ class AsciiLengthFieldFramingStrategy(
         AsciiLengthFieldDecoder(
             lengthFieldLength = lengthFieldLength,
             lengthIncludesHeader = lengthIncludesHeader,
+            stripLengthHeader = stripLengthHeader,
             maxFrameLength = maxFrameLength,
         )
 
@@ -53,6 +61,7 @@ class AsciiLengthFieldFramingStrategy(
         AsciiLengthFieldEncoder(
             lengthFieldLength = lengthFieldLength,
             lengthIncludesHeader = lengthIncludesHeader,
+            stripLengthHeader = stripLengthHeader,
             maxFrameLength = maxFrameLength,
             maxEncodedLength = maxEncodedLength,
         )
@@ -60,6 +69,7 @@ class AsciiLengthFieldFramingStrategy(
     private class AsciiLengthFieldDecoder(
         private val lengthFieldLength: Int,
         private val lengthIncludesHeader: Boolean,
+        private val stripLengthHeader: Boolean,
         private val maxFrameLength: Int,
     ) : ByteToMessageDecoder() {
 
@@ -70,27 +80,35 @@ class AsciiLengthFieldFramingStrategy(
 
             input.markReaderIndex()
             val parsedLength = readAsciiLength(input)
-            val payloadLength = if (lengthIncludesHeader) {
+            val bodyLength = if (lengthIncludesHeader) {
                 parsedLength - lengthFieldLength
             } else {
                 parsedLength
             }
 
-            if (payloadLength < 0 || payloadLength > maxFrameLength) {
+            val outputLength = if (stripLengthHeader) bodyLength else lengthFieldLength + bodyLength
+            if (bodyLength < 0 || outputLength > maxFrameLength) {
                 input.skipBytes(input.readableBytes())
                 throw CorruptedFrameException(
-                    "Invalid payload length $payloadLength (rawHeader=$parsedLength, maxFrameLength=$maxFrameLength)",
+                    "Invalid frame length (bodyLength=$bodyLength, outputLength=$outputLength, rawHeader=$parsedLength, maxFrameLength=$maxFrameLength)",
                 )
             }
 
-            if (input.readableBytes() < payloadLength) {
+            if (input.readableBytes() < bodyLength) {
                 input.resetReaderIndex()
                 return
             }
 
-            val payload = ByteArray(payloadLength)
-            input.readBytes(payload)
-            out.add(payload)
+            if (stripLengthHeader) {
+                val payload = ByteArray(bodyLength)
+                input.readBytes(payload)
+                out.add(payload)
+            } else {
+                input.resetReaderIndex()
+                val fullFrame = ByteArray(outputLength)
+                input.readBytes(fullFrame)
+                out.add(fullFrame)
+            }
         }
 
         private fun readAsciiLength(input: ByteBuf): Int {
@@ -112,14 +130,27 @@ class AsciiLengthFieldFramingStrategy(
     private class AsciiLengthFieldEncoder(
         private val lengthFieldLength: Int,
         private val lengthIncludesHeader: Boolean,
+        private val stripLengthHeader: Boolean,
         private val maxFrameLength: Int,
         private val maxEncodedLength: Int,
     ) : MessageToByteEncoder<ByteArray>() {
 
         override fun encode(ctx: ChannelHandlerContext, msg: ByteArray, out: ByteBuf) {
-            if (msg.size > maxFrameLength) {
+            if (!stripLengthHeader && hasEmbeddedLengthHeader(msg, lengthFieldLength, lengthIncludesHeader)) {
+                if (msg.size > maxFrameLength) {
+                    throw FepFrameException(
+                        "Outbound telegram length ${msg.size} exceeds maxFrameLength=$maxFrameLength",
+                    )
+                }
+                out.ensureWritable(msg.size)
+                out.writeBytes(msg)
+                return
+            }
+
+            val encodedTotalSize = if (stripLengthHeader) msg.size else lengthFieldLength + msg.size
+            if (encodedTotalSize > maxFrameLength) {
                 throw FepFrameException(
-                    "Outbound payload length ${msg.size} exceeds maxFrameLength=$maxFrameLength",
+                    "Outbound payload length $encodedTotalSize exceeds maxFrameLength=$maxFrameLength",
                 )
             }
 
@@ -146,7 +177,9 @@ class AsciiLengthFieldFramingStrategy(
     }
 
     companion object {
-        const val DEFAULT_LENGTH_FIELD_LENGTH = 4
+        const val DEFAULT_LENGTH_FIELD_LENGTH = 8
+        const val DEFAULT_LENGTH_INCLUDES_HEADER = true
+        const val DEFAULT_STRIP_LENGTH_HEADER = false
 
         fun maxEncodedValueForDigits(digits: Int): Int {
             require(digits in 1..9) { "digits must be between 1 and 9" }
@@ -158,6 +191,35 @@ class AsciiLengthFieldFramingStrategy(
         fun maxPayloadSizeForDigits(digits: Int, lengthIncludesHeader: Boolean): Int {
             val maxEncoded = maxEncodedValueForDigits(digits)
             return if (lengthIncludesHeader) maxEncoded - digits else maxEncoded
+        }
+
+        fun maxFrameSizeForDigits(
+            digits: Int,
+            lengthIncludesHeader: Boolean,
+            stripLengthHeader: Boolean,
+        ): Int {
+            val maxEncoded = maxEncodedValueForDigits(digits)
+            return when {
+                stripLengthHeader && lengthIncludesHeader -> maxEncoded - digits
+                !stripLengthHeader && !lengthIncludesHeader -> (maxEncoded.toLong() + digits).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                else -> maxEncoded
+            }
+        }
+
+        fun hasEmbeddedLengthHeader(
+            msg: ByteArray,
+            lengthFieldLength: Int,
+            lengthIncludesHeader: Boolean,
+        ): Boolean {
+            if (msg.size < lengthFieldLength) return false
+            var parsed = 0
+            for (i in 0 until lengthFieldLength) {
+                val b = msg[i].toInt()
+                if (b !in '0'.code..'9'.code) return false
+                parsed = parsed * 10 + (b - '0'.code)
+            }
+            val expected = if (lengthIncludesHeader) msg.size else msg.size - lengthFieldLength
+            return parsed == expected
         }
     }
 }

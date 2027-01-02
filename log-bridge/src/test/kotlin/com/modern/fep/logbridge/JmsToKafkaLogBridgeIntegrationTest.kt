@@ -82,9 +82,12 @@ class JmsToKafkaLogBridgeIntegrationTest {
             val jmsTemplate = JmsTemplate(connectionFactory)
             val eucKr = Charset.forName("EUC-KR")
 
+            val guid1 = "20270102160000001OBKFK0000000001"
+            val guid2 = "20270102160000002VNKFK0000000002"
+
             // 2) 일반 EUC-KR 고정길이 전문 + 대용량(128KB) 전문 2건 발행
             val normalRaw = buildFixedEucKrTelegram(
-                guid = "KFK000000001",
+                guid = guid1,
                 interfaceId = "BANK_TRF",
                 responseCode = "0000",
                 customerName = "김신한",
@@ -94,7 +97,7 @@ class JmsToKafkaLogBridgeIntegrationTest {
             )
             val largeMemo = "대용량거래전문테스트_".repeat(6_000) // ~120KB+ EUC-KR payload
             val largeRaw = buildFixedEucKrTelegram(
-                guid = "KFK000000002",
+                guid = guid2,
                 interfaceId = "CARD_AUT",
                 responseCode = "0000",
                 customerName = "홍길동",
@@ -103,8 +106,8 @@ class JmsToKafkaLogBridgeIntegrationTest {
                 eucKr = eucKr,
             )
 
-            publishMirrorJms(jmsTemplate, "KFK000000001", "OUTBOUND_RES", "ch-a1", 1_700_000_001_000L, 25L, normalRaw)
-            publishMirrorJms(jmsTemplate, "KFK000000002", "INBOUND_RES", "ch-b2", 1_700_000_002_000L, 42L, largeRaw)
+            publishMirrorJms(jmsTemplate, guid1, "OUTBOUND_RES", "ch-a1", 1_700_000_001_000L, 25L, normalRaw)
+            publishMirrorJms(jmsTemplate, guid2, "INBOUND_RES", "ch-b2", 1_700_000_002_000L, 42L, largeRaw)
 
             val records = mutableMapOf<String, ByteArray>()
             val deadline = System.currentTimeMillis() + 10_000L
@@ -118,10 +121,10 @@ class JmsToKafkaLogBridgeIntegrationTest {
             assertEquals(2, records.size, "Expected 2 records in Kafka topic fep-tx-raw")
 
             // 일반 전문 검증
-            val normalJson = records["KFK000000001"]
+            val normalJson = records[guid1]
             assertNotNull(normalJson)
             val normalTree = objectMapper.readTree(normalJson!!)
-            assertEquals("KFK000000001", normalTree["guid"].asString())
+            assertEquals(guid1, normalTree["guid"].asString())
             assertEquals("BANK_TRF", normalTree["interface_id"].asString())
             assertEquals("0000", normalTree["response_code"].asString())
             assertEquals("OUTBOUND_RES", normalTree["direction"].asString())
@@ -132,10 +135,10 @@ class JmsToKafkaLogBridgeIntegrationTest {
             assertArrayEquals(normalRaw, Base64.getDecoder().decode(normalTree["raw_payload_b64"].asString()))
 
             // 대용량 전문 검증 (ZSTD 압축 송수신 + 바이트 완전 일치)
-            val largeJson = records["KFK000000002"]
+            val largeJson = records[guid2]
             assertNotNull(largeJson)
             val largeTree = objectMapper.readTree(largeJson!!)
-            assertEquals("KFK000000002", largeTree["guid"].asString())
+            assertEquals(guid2, largeTree["guid"].asString())
             assertEquals("CARD_AUT", largeTree["interface_id"].asString())
             assertEquals(largeRaw.size, largeTree["payload_size"].asInt())
             assertTrue(largeRaw.size > 100_000, "Large payload should exceed 100KB")
@@ -180,13 +183,15 @@ class JmsToKafkaLogBridgeIntegrationTest {
         eucKr: Charset,
     ): ByteArray {
         val memoBytes = memo.toByteArray(eucKr)
-        val result = ByteArray(56 + memoBytes.size) { 0x20 }
-        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
-        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 12)
-        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 20)
-        customerName.toByteArray(eucKr).copyInto(result, 24)
-        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 44)
-        memoBytes.copyInto(result, 56)
+        val totalSize = 84 + memoBytes.size
+        val result = ByteArray(totalSize) { 0x20 }
+        totalSize.toString().padStart(8, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
+        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 8)
+        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 40)
+        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 48)
+        customerName.toByteArray(eucKr).copyInto(result, 52)
+        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 72)
+        memoBytes.copyInto(result, 84)
         return result
     }
 }

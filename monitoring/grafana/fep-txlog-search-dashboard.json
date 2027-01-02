@@ -409,6 +409,12 @@
         },
         "overrides": [
           {
+            "matcher": { "id": "byName", "options": "guid" },
+            "properties": [
+              { "id": "custom.width", "value": 285 }
+            ]
+          },
+          {
             "matcher": { "id": "byName", "options": "final_response_code" },
             "properties": [
               {

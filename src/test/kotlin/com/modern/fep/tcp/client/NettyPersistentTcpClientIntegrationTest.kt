@@ -5,6 +5,7 @@ import com.modern.fep.tcp.exception.FepDuplicateCorrelationIdException
 import com.modern.fep.tcp.exception.FepNotConnectedException
 import com.modern.fep.tcp.exception.FepRequestTimeoutException
 import com.modern.fep.tcp.protocol.AsciiLengthFieldFramingStrategy
+import com.modern.fep.tcp.protocol.FixedOffsetCorrelationIdExtractor
 import io.netty.buffer.Unpooled
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,11 +29,11 @@ class NettyPersistentTcpClientIntegrationTest {
         val server = MockExternalInstitutionServer(
             onMessage = { ctx, msg ->
                 val text = String(msg, StandardCharsets.US_ASCII)
-                val correlationId = text.substring(0, 12)
-                val index = correlationId.removePrefix("TX").toInt()
+                val correlationId = text.substring(8, 40)
+                val index = correlationId.substring(23).toInt()
                 // 앞선 요청일수록 더 늦게 응답하도록 의도적 역순 지연 부여
                 val delayMs = ((50 - index) * 4L).coerceAtLeast(5L)
-                val response = "${correlationId}OK:$index".toByteArray(StandardCharsets.US_ASCII)
+                val response = framedMsg(correlationId, "OK:$index")
                 ctx.executor().schedule({
                     if (ctx.channel().isActive) {
                         ctx.writeAndFlush(response)
@@ -57,16 +58,16 @@ class NettyPersistentTcpClientIntegrationTest {
 
             val results = (1..50).map { idx ->
                 async {
-                    val correlationId = "TX" + idx.toString().padStart(10, '0')
-                    val request = "${correlationId}REQ:$idx".toByteArray(StandardCharsets.US_ASCII)
+                    val correlationId = guid32("MX", idx)
+                    val request = framedMsg(correlationId, "REQ:$idx")
                     val response = client.send(request)
                     idx to String(response, StandardCharsets.US_ASCII)
                 }
             }.awaitAll()
 
             results.forEach { (idx, responseText) ->
-                val expectedId = "TX" + idx.toString().padStart(10, '0')
-                assertEquals("${expectedId}OK:$idx", responseText)
+                val expectedId = guid32("MX", idx)
+                assertEquals(String(framedMsg(expectedId, "OK:$idx"), StandardCharsets.US_ASCII), responseText)
             }
 
             // 단일 상시 연결 유지 및 메모리 누수 없음 확인
@@ -80,7 +81,11 @@ class NettyPersistentTcpClientIntegrationTest {
 
     @Test
     fun `실제 TCP 소켓에서 패킷 분할(Half-Packet) 및 병합(Sticky-Packet) 응답을 정상 디코딩한다`() = runBlocking {
-        val framing = AsciiLengthFieldFramingStrategy(lengthFieldLength = 4, lengthIncludesHeader = true)
+        val framing = AsciiLengthFieldFramingStrategy(
+            lengthFieldLength = 4,
+            lengthIncludesHeader = true,
+            stripLengthHeader = true,
+        )
         val server = MockExternalInstitutionServer(
             framingStrategy = framing,
             onMessage = { ctx, msg ->
@@ -112,6 +117,7 @@ class NettyPersistentTcpClientIntegrationTest {
                 heartbeat = HeartbeatConfig(enabled = false),
             ),
             framingStrategy = framing,
+            correlationIdExtractor = FixedOffsetCorrelationIdExtractor(offset = 0, length = 12),
         )
 
         try {
@@ -153,18 +159,21 @@ class NettyPersistentTcpClientIntegrationTest {
             client.start()
             client.awaitConnected(3.seconds)
 
+            val slowGuid = guid32("TO", 201)
             val ex = assertThrows<FepRequestTimeoutException> {
                 client.send(
-                    payload = "TX0000000201SLOW".toByteArray(StandardCharsets.US_ASCII),
+                    payload = framedMsg(slowGuid, "SLOW"),
                     timeout = 200.milliseconds,
                 )
             }
-            assertEquals("TX0000000201", ex.correlationId)
+            assertEquals(slowGuid, ex.correlationId)
             assertEquals(0, client.pendingRequestCount)
 
             // 타임아웃 이후에도 기존 연결 유지 소켓은 정상 동작해야 함
-            val fastResponse = client.send("TX0000000202FAST".toByteArray(StandardCharsets.US_ASCII))
-            assertEquals("TX0000000202FAST", String(fastResponse, StandardCharsets.US_ASCII))
+            val fastGuid = guid32("TO", 202)
+            val fastPayload = framedMsg(fastGuid, "FAST")
+            val fastResponse = client.send(fastPayload)
+            assertEquals(String(fastPayload, StandardCharsets.US_ASCII), String(fastResponse, StandardCharsets.US_ASCII))
         } finally {
             client.stop()
             server.close()
@@ -208,10 +217,10 @@ class NettyPersistentTcpClientIntegrationTest {
             // 응답이 오지 않는 인플라이트 요청 2건 송신
             supervisorScope {
                 val inFlight1 = async {
-                    client.send("TX0000000301HOLD".toByteArray(StandardCharsets.US_ASCII))
+                    client.send(framedMsg(guid32("RC", 301), "HOLD"))
                 }
                 val inFlight2 = async {
-                    client.send("TX0000000302HOLD".toByteArray(StandardCharsets.US_ASCII))
+                    client.send(framedMsg(guid32("RC", 302), "HOLD"))
                 }
 
                 // 두 요청이 레지스트리에 등록될 때까지 대기
@@ -232,8 +241,9 @@ class NettyPersistentTcpClientIntegrationTest {
             server.start(port)
             client.awaitConnected(5.seconds)
 
-            val recovered = client.send("TX0000000303RECOVERED".toByteArray(StandardCharsets.US_ASCII))
-            assertEquals("TX0000000303RECOVERED", String(recovered, StandardCharsets.US_ASCII))
+            val recPayload = framedMsg(guid32("RC", 303), "RECOVERED")
+            val recovered = client.send(recPayload)
+            assertEquals(String(recPayload, StandardCharsets.US_ASCII), String(recovered, StandardCharsets.US_ASCII))
             assertTrue(server.connectionCount.get() >= 2)
         } finally {
             client.stop()
@@ -287,8 +297,9 @@ class NettyPersistentTcpClientIntegrationTest {
             // 서버 정상화 후 통신 재개 확인
             server.respondToHeartbeat = true
             client.awaitConnected(3.seconds)
-            val response = client.send("TX0000000401AFTER_ZOMBIE".toByteArray(StandardCharsets.US_ASCII))
-            assertEquals("TX0000000401AFTER_ZOMBIE", String(response, StandardCharsets.US_ASCII))
+            val afterZombiePayload = framedMsg(guid32("HB", 401), "AFTER_ZOMBIE")
+            val response = client.send(afterZombiePayload)
+            assertEquals(String(afterZombiePayload, StandardCharsets.US_ASCII), String(response, StandardCharsets.US_ASCII))
         } finally {
             client.stop()
             server.close()
@@ -314,23 +325,24 @@ class NettyPersistentTcpClientIntegrationTest {
         try {
             // start() 이전 미연결 상태에서는 즉시 FepNotConnectedException
             assertThrows<FepNotConnectedException> {
-                client.send("TX0000000501NOT_READY".toByteArray(StandardCharsets.US_ASCII))
+                client.send(framedMsg(guid32("GD", 501), "NOT_READY"))
             }
 
             client.start()
             client.awaitConnected(3.seconds)
 
+            val dupPayload = framedMsg(guid32("GD", 502), "DUP")
             supervisorScope {
                 val first = async {
                     client.send(
-                        payload = "TX0000000502DUP".toByteArray(StandardCharsets.US_ASCII),
+                        payload = dupPayload,
                         timeout = 500.milliseconds,
                     )
                 }
                 waitUntil(timeoutMs = 1000) { client.pendingRequestCount == 1 }
 
                 assertThrows<FepDuplicateCorrelationIdException> {
-                    client.send("TX0000000502DUP".toByteArray(StandardCharsets.US_ASCII))
+                    client.send(dupPayload)
                 }
 
                 assertThrows<FepRequestTimeoutException> { first.await() }
@@ -340,6 +352,15 @@ class NettyPersistentTcpClientIntegrationTest {
             client.stop()
             server.close()
         }
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000OB${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private suspend fun waitUntil(timeoutMs: Long, predicate: () -> Boolean) {

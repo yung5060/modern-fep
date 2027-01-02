@@ -39,15 +39,17 @@ class FepTcpServerConfiguration {
     ): FepTcpServer {
         val framingStrategy = framingStrategyProvider.getIfAvailable {
             val framing = properties.framing
-            val maxFrameLength = framing.maxFrameLength
-                ?: AsciiLengthFieldFramingStrategy.maxPayloadSizeForDigits(
-                    digits = framing.lengthFieldLength,
-                    lengthIncludesHeader = framing.lengthIncludesHeader,
-                )
+            val maxPossible = AsciiLengthFieldFramingStrategy.maxFrameSizeForDigits(
+                digits = framing.lengthFieldLength,
+                lengthIncludesHeader = framing.lengthIncludesHeader,
+                stripLengthHeader = framing.stripLengthHeader,
+            )
+            val maxFrameLength = framing.maxFrameLength ?: minOf(DEFAULT_SAFE_MAX_FRAME_BYTES, maxPossible)
             AsciiLengthFieldFramingStrategy(
                 lengthFieldLength = framing.lengthFieldLength,
                 lengthIncludesHeader = framing.lengthIncludesHeader,
                 maxFrameLength = maxFrameLength,
+                stripLengthHeader = framing.stripLengthHeader,
             )
         }
 
@@ -88,4 +90,8 @@ class FepTcpServerConfiguration {
 
             override fun isRunning(): Boolean = running.get()
         }
+
+    companion object {
+        const val DEFAULT_SAFE_MAX_FRAME_BYTES: Int = 10 * 1024 * 1024 // 10 MiB
+    }
 }

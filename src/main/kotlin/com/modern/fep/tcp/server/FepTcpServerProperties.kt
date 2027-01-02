@@ -27,7 +27,8 @@ data class FepTcpServerProperties(
 ) {
     data class FramingProperties(
         val lengthFieldLength: Int = AsciiLengthFieldFramingStrategy.DEFAULT_LENGTH_FIELD_LENGTH,
-        val lengthIncludesHeader: Boolean = false,
+        val lengthIncludesHeader: Boolean = AsciiLengthFieldFramingStrategy.DEFAULT_LENGTH_INCLUDES_HEADER,
+        val stripLengthHeader: Boolean = AsciiLengthFieldFramingStrategy.DEFAULT_STRIP_LENGTH_HEADER,
         val maxFrameLength: Int? = null,
     )
 

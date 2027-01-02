@@ -64,13 +64,13 @@ class MockInstitutionIntegrationTest {
             vanClient.start()
             waitUntil(timeoutMs = 3000) { vanClient.isConnected && externalTcpServer.snapshot().activeConnections == 1 }
 
-            // 일반 전문 응답
-            val normal = vanClient.send("MK0000000001", "TRANSFER", 3000)
-            assertEquals("MK0000000001RES:TRANSFER", normal.response)
+            // 일반 전문 응답 (32B GUID 패딩)
+            val normal = vanClient.send("20270102160000001VNMK00000000001", "TRANSFER", 3000)
+            assertEquals("20270102160000001VNMK00000000001RES:TRANSFER", normal.response)
 
-            // PoC EUC-KR 고정길이 전문 왕복 (한글 2B/자 바이트 오프셋 보존 검증)
+            // 실무 표준 EUC-KR 고정길이 전문 왕복 (8B 전체길이 + 32B GUID + 한글 2B/자 바이트 오프셋 보존 검증)
             val fixed = vanClient.sendFixed(
-                txId = "FX0000000001",
+                txId = "20270102160000002VNFX00000000001",
                 interfaceId = "BANK_TRF",
                 customerName = "홍길동",
                 amount = 50_000L,
@@ -81,13 +81,14 @@ class MockInstitutionIntegrationTest {
             assertEquals("BANK_TRF", fixed.decoded?.interfaceId)
             assertEquals("홍길동", fixed.decoded?.customerName)
             assertEquals(50_000L, fixed.decoded?.amount)
-            assertEquals("000000050000", fixed.decoded?.amountAtByte44)
+            assertEquals("000000050000", fixed.decoded?.amountAtByte72)
             assertEquals("신한카드 체크출금", fixed.decoded?.memo)
+            assertEquals(fixed.requestBytes.toString().padStart(8, '0'), fixed.decoded?.telegramLength)
             assertEquals(fixed.requestBytes, fixed.responseBytes)
 
-            // PoC EUC-KR 고정길이 DELAY 시뮬레이션
+            // 실무 표준 EUC-KR 고정길이 DELAY 시뮬레이션
             val fixedDelayed = vanClient.sendFixed(
-                txId = "FX0000000002",
+                txId = "20270102160000003VNFX00000000002",
                 interfaceId = "CARD_AUT",
                 customerName = "김신한",
                 amount = 15_000L,
@@ -100,13 +101,13 @@ class MockInstitutionIntegrationTest {
             assertTrue(fixedDelayed.elapsedMs >= 90L, "Expected fixed delay >= 90ms, was ${fixedDelayed.elapsedMs}ms")
 
             // DELAY:<ms>: 지연 응답
-            val delayed = vanClient.send("MK0000000002", "DELAY:150:AUTH", 3000)
-            assertEquals("MK0000000002RES:AUTH", delayed.response)
+            val delayed = vanClient.send("20270102160000004VNMK00000000002", "DELAY:150:AUTH", 3000)
+            assertEquals("20270102160000004VNMK00000000002RES:AUTH", delayed.response)
             assertTrue(delayed.elapsedMs >= 120L, "Expected delay >= 120ms, was ${delayed.elapsedMs}ms")
 
             // DROP 무응답 타임아웃
             assertThrows<VanRequestTimeoutException> {
-                vanClient.send("MK0000000003", "DROP_ME", 250)
+                vanClient.send("20270102160000005VNMK00000000003", "DROP_ME", 250)
             }
             assertTrue(externalTcpServer.snapshot().droppedRequests >= 1)
 
@@ -123,8 +124,8 @@ class MockInstitutionIntegrationTest {
                 .expectBody()
                 .jsonPath("$.defaultDelayMs").isEqualTo(80)
 
-            val configDelayed = vanClient.send("MK0000000004", "CFG_DELAY", 3000)
-            assertEquals("MK0000000004RES:CFG_DELAY", configDelayed.response)
+            val configDelayed = vanClient.send("20270102160000006VNMK00000000004", "CFG_DELAY", 3000)
+            assertEquals("20270102160000006VNMK00000000004RES:CFG_DELAY", configDelayed.response)
             assertTrue(configDelayed.elapsedMs >= 60L)
 
             // 원복 후 HTTP API로 강제 단절 트리거 + 자동 재연결 확인
@@ -145,11 +146,11 @@ class MockInstitutionIntegrationTest {
             // DISCONNECT 전문 송신 시 즉시 단절 후 자동 재연결
             waitUntil(timeoutMs = 3000) { vanClient.isConnected }
             assertThrows<VanNotConnectedException> {
-                vanClient.send("MK0000000005", "DISCONNECT_NOW", 2000)
+                vanClient.send("20270102160000007VNMK00000000005", "DISCONNECT_NOW", 2000)
             }
             waitUntil(timeoutMs = 3000) { vanClient.isConnected }
-            val recovered = vanClient.send("MK0000000006", "AFTER_DISCONNECT", 3000)
-            assertEquals("MK0000000006RES:AFTER_DISCONNECT", recovered.response)
+            val recovered = vanClient.send("20270102160000008VNMK00000000006", "AFTER_DISCONNECT", 3000)
+            assertEquals("20270102160000008VNMK00000000006RES:AFTER_DISCONNECT", recovered.response)
         } finally {
             vanClient.stop()
         }

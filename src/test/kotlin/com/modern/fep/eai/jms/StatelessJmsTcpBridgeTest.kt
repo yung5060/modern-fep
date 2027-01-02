@@ -61,7 +61,8 @@ class StatelessJmsTcpBridgeTest {
         )
 
         try {
-            val requestBytes = "TX0000009001PAYLOAD"
+            val guid = "20270102160000001OBST00000009001"
+            val requestBytes = "00000047${guid}PAYLOAD"
             bridge.onJmsMessage(fakeTextMessage(requestBytes))
 
             val senderThread = withTimeout(3.seconds) { sendDone.await() }
@@ -71,7 +72,8 @@ class StatelessJmsTcpBridgeTest {
             assertEquals(requestBytes, String(fakeTcpClient.sentPayloads.first(), StandardCharsets.US_ASCII))
 
             // 대외기관 측에서 비동기로 응답(또는 비요청 전문) 도착 시뮬레이션
-            val inboundBytes = "TX0000009001OK".toByteArray(StandardCharsets.US_ASCII)
+            val inboundText = "00000042${guid}OK"
+            val inboundBytes = inboundText.toByteArray(StandardCharsets.US_ASCII)
             fakeTcpClient.emitInbound(inboundBytes)
 
             val receiverThread = withTimeout(3.seconds) { receiveDone.await() }
@@ -80,8 +82,8 @@ class StatelessJmsTcpBridgeTest {
 
             assertEquals(1, published.size)
             assertEquals("FEP.STATELESS.RES.Q", published.first().queue)
-            assertEquals("TX0000009001", published.first().correlationId)
-            assertEquals("TX0000009001OK", String(published.first().payload, StandardCharsets.US_ASCII))
+            assertEquals(guid, published.first().correlationId)
+            assertEquals(inboundText, String(published.first().payload, StandardCharsets.US_ASCII))
             assertEquals(1L, bridge.sentCount)
             assertEquals(1L, bridge.receivedCount)
         } finally {

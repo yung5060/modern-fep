@@ -148,13 +148,29 @@ class MockVanTcpClient(
             )
 
         val resolvedTxId = resolveTxId(txId)
-        val requestText = resolvedTxId + body
-        val payload = requestText.toByteArray(StandardCharsets.UTF_8)
+        val rawBodyBytes = (resolvedTxId + body).toByteArray(StandardCharsets.UTF_8)
+        val payload = if (!properties.vanClient.stripLengthHeader) {
+            FixedLengthEucKrTelegram.wrapWithTotalLength(rawBodyBytes)
+        } else {
+            rawBodyBytes
+        }
         val (responseBytes, elapsedMs) = sendRaw(channel, resolvedTxId, payload, timeoutMs)
+        val responseBodyText = if (!properties.vanClient.stripLengthHeader &&
+            responseBytes.size >= FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH
+        ) {
+            String(
+                responseBytes,
+                FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                responseBytes.size - FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
+                StandardCharsets.UTF_8,
+            )
+        } else {
+            String(responseBytes, StandardCharsets.UTF_8)
+        }
         return VanSendResult(
             txId = resolvedTxId,
-            request = requestText,
-            response = String(responseBytes, StandardCharsets.UTF_8),
+            request = resolvedTxId + body,
+            response = responseBodyText,
             elapsedMs = elapsedMs,
         )
     }
@@ -237,13 +253,12 @@ class MockVanTcpClient(
     private fun resolveTxId(rawTxId: String?): String {
         val trimmed = rawTxId?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            val seq = (txSequence.getAndIncrement() % 1_000_000L).toString().padStart(6, '0')
-            return "VN$bootInstanceTag$seq"
+            return FixedLengthEucKrTelegram.generateGuid("VN", bootInstanceTag, txSequence.getAndIncrement())
         }
-        return if (trimmed.length >= 12) {
-            trimmed.substring(0, 12)
+        return if (trimmed.length >= FixedLengthEucKrTelegram.GUID_LENGTH) {
+            trimmed.substring(0, FixedLengthEucKrTelegram.GUID_LENGTH)
         } else {
-            trimmed.padEnd(12, '0')
+            trimmed.padEnd(FixedLengthEucKrTelegram.GUID_LENGTH, '0')
         }
     }
 
@@ -292,11 +307,19 @@ class MockVanTcpClient(
                     }
                     pipeline.addLast(
                         "frameDecoder",
-                        MockAsciiLengthFrameDecoder(cfg.lengthFieldLength, cfg.lengthIncludesHeader),
+                        MockAsciiLengthFrameDecoder(
+                            lengthFieldLength = cfg.lengthFieldLength,
+                            lengthIncludesHeader = cfg.lengthIncludesHeader,
+                            stripLengthHeader = cfg.stripLengthHeader,
+                        ),
                     )
                     pipeline.addLast(
                         "frameEncoder",
-                        MockAsciiLengthFrameEncoder(cfg.lengthFieldLength, cfg.lengthIncludesHeader),
+                        MockAsciiLengthFrameEncoder(
+                            lengthFieldLength = cfg.lengthFieldLength,
+                            lengthIncludesHeader = cfg.lengthIncludesHeader,
+                            stripLengthHeader = cfg.stripLengthHeader,
+                        ),
                     )
                     pipeline.addLast("mockVanInboundHandler", MockVanInboundHandler())
                 }
@@ -345,18 +368,26 @@ class MockVanTcpClient(
         }
 
         override fun channelRead0(ctx: ChannelHandlerContext, msg: ByteArray) {
-            if (msg.contentEquals(PONG_BYTES)) {
+            if (MockAsciiLengthFrameDecoder.matchesHeartbeatPayload(msg, PONG_BYTES)) {
                 logger.debug("MockVanTcpClient received PONG.")
                 return
             }
-            if (msg.contentEquals(PING_BYTES)) {
+            if (MockAsciiLengthFrameDecoder.matchesHeartbeatPayload(msg, PING_BYTES)) {
                 ctx.writeAndFlush(PONG_BYTES.copyOf())
                 return
             }
 
             receivedResponses.incrementAndGet()
-            if (msg.size >= FixedLengthEucKrTelegram.GUID_LENGTH) {
-                val txId = FixedLengthEucKrTelegram.extractGuid(msg)
+            val txId = if (!properties.vanClient.stripLengthHeader &&
+                msg.size >= FixedLengthEucKrTelegram.GUID_OFFSET + FixedLengthEucKrTelegram.GUID_LENGTH
+            ) {
+                FixedLengthEucKrTelegram.extractGuid(msg)
+            } else if (msg.size >= FixedLengthEucKrTelegram.GUID_LENGTH) {
+                String(msg, 0, FixedLengthEucKrTelegram.GUID_LENGTH, StandardCharsets.US_ASCII).trim()
+            } else {
+                ""
+            }
+            if (txId.isNotEmpty()) {
                 pending.remove(txId)?.complete(msg)
             }
         }

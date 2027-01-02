@@ -45,8 +45,8 @@ class StatelessJmsTcpBridgeIntegrationTest {
     fun resetServerHandler() = runBlocking {
         mockServer.onMessage = { ctx, msg ->
             val text = String(msg, StandardCharsets.US_ASCII)
-            val correlationId = text.substring(0, 12)
-            val body = text.substring(12)
+            val correlationId = text.substring(8, 40)
+            val body = text.substring(40)
             when {
                 body.startsWith("DROP") -> {
                     // 대외기관 무응답 시뮬레이션
@@ -55,7 +55,7 @@ class StatelessJmsTcpBridgeIntegrationTest {
                 body.startsWith("REVERSE:") -> {
                     val idx = body.removePrefix("REVERSE:").toInt()
                     val delayMs = ((30 - idx) * 5L).coerceAtLeast(10L)
-                    val response = "${correlationId}STATELESS_OK:$idx".toByteArray(StandardCharsets.US_ASCII)
+                    val response = framedMsg(correlationId, "STATELESS_OK:$idx")
                     ctx.executor().schedule({
                         if (ctx.channel().isActive) {
                             ctx.writeAndFlush(response)
@@ -64,7 +64,7 @@ class StatelessJmsTcpBridgeIntegrationTest {
                 }
 
                 else -> {
-                    val response = "${correlationId}RES:$body".toByteArray(StandardCharsets.US_ASCII)
+                    val response = framedMsg(correlationId, "RES:$body")
                     ctx.writeAndFlush(response)
                 }
             }
@@ -80,8 +80,8 @@ class StatelessJmsTcpBridgeIntegrationTest {
         val results = (1..30).map { idx ->
             async(Dispatchers.IO) {
                 val eaiJms = newTestJmsTemplate()
-                val txId = "ST" + (1000 + idx).toString().padStart(10, '0')
-                val requestBytes = "${txId}REVERSE:$idx".toByteArray(StandardCharsets.US_ASCII)
+                val txId = guid32("ST", 1000 + idx)
+                val requestBytes = framedMsg(txId, "REVERSE:$idx")
 
                 eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
                     session.createBytesMessage().apply {
@@ -101,8 +101,8 @@ class StatelessJmsTcpBridgeIntegrationTest {
         }.awaitAll()
 
         results.forEach { (idx, responseText) ->
-            val expectedTxId = "ST" + (1000 + idx).toString().padStart(10, '0')
-            assertEquals("${expectedTxId}STATELESS_OK:$idx", responseText)
+            val expectedTxId = guid32("ST", 1000 + idx)
+            assertEquals(String(framedMsg(expectedTxId, "STATELESS_OK:$idx"), StandardCharsets.US_ASCII), responseText)
         }
 
         // 핵심 검증: FEP 메모리에 어떤 GUID도 바인딩되지 않음
@@ -114,11 +114,11 @@ class StatelessJmsTcpBridgeIntegrationTest {
     @Test
     fun `대외기관이 무응답이면 FEP는 타임아웃 오류를 생성하지 않고 앞단(계정계)이 타임아웃을 판정한다`() = runBlocking {
         val eaiJms = newTestJmsTemplate(receiveTimeoutMs = 400L)
-        val droppedTxId = "ST0000008001"
+        val droppedTxId = guid32("ST", 8001)
 
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
-                writeBytes("${droppedTxId}DROP".toByteArray(StandardCharsets.US_ASCII))
+                writeBytes(framedMsg(droppedTxId, "DROP"))
             }
         }
 
@@ -131,11 +131,11 @@ class StatelessJmsTcpBridgeIntegrationTest {
         assertEquals(0, tcpClient.pendingRequestCount)
 
         // 앞선 무응답 거래가 남아있어도 후속 거래는 영향 없이 정상 송수신
-        val nextTxId = "ST0000008002"
+        val nextTxId = guid32("ST", 8002)
         val normalJms = newTestJmsTemplate(receiveTimeoutMs = 5_000L)
         normalJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
-                writeBytes("${nextTxId}ALIVE".toByteArray(StandardCharsets.US_ASCII))
+                writeBytes(framedMsg(nextTxId, "ALIVE"))
             }
         }
         val nextReply = normalJms.receiveSelected(
@@ -144,7 +144,7 @@ class StatelessJmsTcpBridgeIntegrationTest {
         )
         assertNotNull(nextReply)
         assertEquals(
-            "${nextTxId}RES:ALIVE",
+            String(framedMsg(nextTxId, "RES:ALIVE"), StandardCharsets.US_ASCII),
             String(messageCodec.extractPayload(nextReply!!), StandardCharsets.US_ASCII),
         )
     }
@@ -155,11 +155,11 @@ class StatelessJmsTcpBridgeIntegrationTest {
         delay(150.milliseconds)
         tcpClient.awaitConnected(5.seconds)
 
-        val txId = "ST0000009001"
+        val txId = guid32("ST", 9001)
         val eaiJms = newTestJmsTemplate()
         eaiJms.send(FepEaiJmsProperties.DEFAULT_REQUEST_QUEUE) { session ->
             session.createBytesMessage().apply {
-                writeBytes("${txId}RECONNECTED".toByteArray(StandardCharsets.US_ASCII))
+                writeBytes(framedMsg(txId, "RECONNECTED"))
             }
         }
 
@@ -169,10 +169,19 @@ class StatelessJmsTcpBridgeIntegrationTest {
         )
         assertNotNull(reply)
         assertEquals(
-            "${txId}RES:RECONNECTED",
+            String(framedMsg(txId, "RES:RECONNECTED"), StandardCharsets.US_ASCII),
             String(messageCodec.extractPayload(reply!!), StandardCharsets.US_ASCII),
         )
         assertEquals(0, tcpClient.pendingRequestCount)
+    }
+
+    private fun guid32(tag: String, seq: Int): String =
+        "20270102160000000OB${tag.padEnd(4, '0').substring(0, 4)}${seq.toString().padStart(9, '0')}"
+
+    private fun framedMsg(guid32: String, body: String): ByteArray {
+        val raw = guid32 + body
+        val total = (8 + raw.length).toString().padStart(8, '0')
+        return (total + raw).toByteArray(StandardCharsets.US_ASCII)
     }
 
     private fun newTestJmsTemplate(receiveTimeoutMs: Long = 5_000L): JmsTemplate =

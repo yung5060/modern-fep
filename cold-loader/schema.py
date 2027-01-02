@@ -5,7 +5,7 @@ Kafka `fep-tx-raw`의 `JSONEachRow` Envelope를 받아:
 - `raw_payload_b64` -> `base64.b64decode`로 순수 EUC-KR `bytes`(PyArrow `binary()`, Iceberg `BinaryType`) 복원
 - EUC-KR 본문은 적재 시 문자열 변환하지 않고 원문 바이트 그대로 ZSTD Parquet에 보관
 - 조회 시점(DuckDB Schema-on-Read)에만 Kotlin `FixedLengthTelegramLayout`과 동일한
-  0-indexed 바이트 오프셋([24..44), [44..56), [56..))으로 슬라이싱 후 `euc-kr` 디코딩
+  0-indexed 바이트 오프셋([52..72), [72..84), [84..))으로 슬라이싱 후 `euc-kr` 디코딩
 """
 
 from __future__ import annotations
@@ -29,19 +29,21 @@ from pyiceberg.types import (
 
 KST = timezone(timedelta(hours=9))
 
-# Kotlin FixedLengthTelegramLayout과 100% 일치하는 EUC-KR 바이트 오프셋 규격
-GUID_OFFSET = 0
-GUID_LENGTH = 12
-INTERFACE_ID_OFFSET = 12
+# Kotlin FixedLengthTelegramLayout과 100% 일치하는 실무 표준 EUC-KR 바이트 오프셋 규격 (공통부 52B)
+TOTAL_LENGTH_OFFSET = 0
+TOTAL_LENGTH_FIELD_LENGTH = 8
+GUID_OFFSET = 8
+GUID_LENGTH = 32
+INTERFACE_ID_OFFSET = 40
 INTERFACE_ID_LENGTH = 8
-RESPONSE_CODE_OFFSET = 20
+RESPONSE_CODE_OFFSET = 48
 RESPONSE_CODE_LENGTH = 4
-CUSTOMER_NAME_OFFSET = 24
+CUSTOMER_NAME_OFFSET = 52
 CUSTOMER_NAME_LENGTH = 20
-AMOUNT_OFFSET = 44
+AMOUNT_OFFSET = 72
 AMOUNT_LENGTH = 12
-MEMO_OFFSET = 56
-MIN_FIXED_BODY_LENGTH = 56
+MEMO_OFFSET = 84
+MIN_FIXED_BODY_LENGTH = 84
 
 
 ICEBERG_SCHEMA = Schema(
@@ -136,7 +138,7 @@ def slice_euckr_bytes(raw_payload: bytes | None, offset: int, length: int = -1) 
 
 
 def slice_amount(raw_payload: bytes | None) -> int:
-    """[44..56) ASCII 금액 필드를 정수로 파싱한다."""
+    """[72..84) ASCII 금액 필드를 정수로 파싱한다."""
     if not raw_payload or len(raw_payload) < MIN_FIXED_BODY_LENGTH:
         return 0
     raw_digits = raw_payload[AMOUNT_OFFSET : AMOUNT_OFFSET + AMOUNT_LENGTH].decode("ascii", errors="ignore").strip()
