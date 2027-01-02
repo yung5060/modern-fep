@@ -19,4 +19,4 @@ WORKDIR /app
 COPY --from=builder /workspace/app.jar /app/app.jar
 
 EXPOSE 8091
-ENTRYPOINT ["java", "-Xms128m", "-Xmx256m", "-XX:MaxMetaspaceSize=96m", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-Xms128m", "-Xmx384m", "-XX:MaxMetaspaceSize=96m", "-jar", "/app/app.jar"]

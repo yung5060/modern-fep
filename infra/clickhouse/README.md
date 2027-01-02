@@ -80,6 +80,8 @@
           <processors_profile_log remove="1"/>
           <kafka>
               <auto_offset_reset>earliest</auto_offset_reset>
+              <message_max_bytes>10485760</message_max_bytes>
+              <fetch_message_max_bytes>10485760</fetch_message_max_bytes>
           </kafka>
       </clickhouse>
 
@@ -127,7 +129,7 @@
           kafka_group_name = 'clickhouse_fep_tx_hot_v1',
           kafka_format = 'JSONEachRow',
           kafka_num_consumers = 1,
-          kafka_max_block_size = 4096,
+          kafka_max_block_size = 256,
           kafka_skip_broken_messages = 100;
 
       CREATE MATERIALIZED VIEW IF NOT EXISTS fep_logs.tx_log_hot_mv
@@ -158,12 +160,13 @@
           channel_id,
           elapsed_ms,
           payload_size,
-          if(length(raw_payload) >= 56, trimRight(convertCharset(substring(raw_payload, 25, 20), 'EUC-KR', 'UTF-8')), '') AS customer_name,
-          if(length(raw_payload) >= 56, substring(raw_payload, 45, 12), '') AS amount_raw,
-          if(length(raw_payload) >= 56, toInt64OrZero(substring(raw_payload, 45, 12)), 0) AS amount,
-          if(length(raw_payload) > 56, convertCharset(substring(raw_payload, 57), 'EUC-KR', 'UTF-8'), '') AS memo,
+          if(length(raw_payload) >= 8, substring(raw_payload, 1, 8), '') AS telegram_length,
+          if(length(raw_payload) >= 84, trimRight(convertCharset(substring(raw_payload, 53, 20), 'EUC-KR', 'UTF-8')), '') AS customer_name,
+          if(length(raw_payload) >= 84, substring(raw_payload, 73, 12), '') AS amount_raw,
+          if(length(raw_payload) >= 84, toInt64OrZero(substring(raw_payload, 73, 12)), 0) AS amount,
+          if(length(raw_payload) > 84, convertCharset(substring(raw_payload, 85), 'EUC-KR', 'UTF-8'), '') AS memo,
           convertCharset(raw_payload, 'EUC-KR', 'UTF-8') AS raw_payload_text,
-          hex(substring(raw_payload, 25, 20)) AS customer_name_euckr_hex
+          hex(substring(raw_payload, 53, 20)) AS customer_name_euckr_hex
       FROM fep_logs.tx_log_hot;
 ```
 

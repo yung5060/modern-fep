@@ -39,6 +39,10 @@ import java.util.Base64
 @EmbeddedKafka(
     partitions = 1,
     topics = ["fep-tx-raw"],
+    brokerProperties = [
+        "message.max.bytes=10485760",
+        "max.message.bytes=10485760",
+    ],
 )
 class JmsToKafkaLogBridgeIntegrationTest {
 
@@ -74,6 +78,8 @@ class JmsToKafkaLogBridgeIntegrationTest {
             put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest")
             put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer::class.java)
             put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer::class.java)
+            put(ConsumerConfig.MAX_PARTITION_FETCH_BYTES_CONFIG, 10 * 1024 * 1024)
+            put(ConsumerConfig.FETCH_MAX_BYTES_CONFIG, 16 * 1024 * 1024)
         }
         val consumer = DefaultKafkaConsumerFactory<String, ByteArray>(consumerProps).createConsumer()
         embeddedKafkaBroker.consumeFromAnEmbeddedTopic(consumer, "fep-tx-raw")
@@ -84,8 +90,9 @@ class JmsToKafkaLogBridgeIntegrationTest {
 
             val guid1 = "20270102160000001OBKFK0000000001"
             val guid2 = "20270102160000002VNKFK0000000002"
+            val guid3 = "20270102160000003OBKFK0000000003"
 
-            // 2) 일반 EUC-KR 고정길이 전문 + 대용량(128KB) 전문 2건 발행
+            // 2) 일반 EUC-KR 고정길이 전문 + 128KB 전문 + 4MB 대용량 전문 3건 발행
             val normalRaw = buildFixedEucKrTelegram(
                 guid = guid1,
                 interfaceId = "BANK_TRF",
@@ -105,20 +112,30 @@ class JmsToKafkaLogBridgeIntegrationTest {
                 memo = largeMemo,
                 eucKr = eucKr,
             )
+            val fourMbRaw = buildExactSizeFixedEucKrTelegram(
+                totalSize = 4 * 1024 * 1024, // 4 MiB -> Base64 Envelope ~5.59 MiB (10MB 상한 검증)
+                guid = guid3,
+                interfaceId = "BATCH_TX",
+                responseCode = "0000",
+                customerName = "최지우",
+                amount = 50_000_000L,
+                eucKr = eucKr,
+            )
 
             publishMirrorJms(jmsTemplate, guid1, "OUTBOUND_RES", "ch-a1", 1_700_000_001_000L, 25L, normalRaw)
             publishMirrorJms(jmsTemplate, guid2, "INBOUND_RES", "ch-b2", 1_700_000_002_000L, 42L, largeRaw)
+            publishMirrorJms(jmsTemplate, guid3, "OUTBOUND_RES", "ch-c3", 1_700_000_003_000L, 180L, fourMbRaw)
 
             val records = mutableMapOf<String, ByteArray>()
-            val deadline = System.currentTimeMillis() + 10_000L
-            while (records.size < 2 && System.currentTimeMillis() < deadline) {
+            val deadline = System.currentTimeMillis() + 15_000L
+            while (records.size < 3 && System.currentTimeMillis() < deadline) {
                 val polled = consumer.poll(Duration.ofMillis(200))
                 for (rec in polled) {
                     records[rec.key()] = rec.value()
                 }
             }
 
-            assertEquals(2, records.size, "Expected 2 records in Kafka topic fep-tx-raw")
+            assertEquals(3, records.size, "Expected 3 records in Kafka topic fep-tx-raw")
 
             // 일반 전문 검증
             val normalJson = records[guid1]
@@ -134,7 +151,7 @@ class JmsToKafkaLogBridgeIntegrationTest {
             assertEquals(normalRaw.size, normalTree["payload_size"].asInt())
             assertArrayEquals(normalRaw, Base64.getDecoder().decode(normalTree["raw_payload_b64"].asString()))
 
-            // 대용량 전문 검증 (ZSTD 압축 송수신 + 바이트 완전 일치)
+            // 128KB 대용량 전문 검증 (ZSTD 압축 송수신 + 바이트 완전 일치)
             val largeJson = records[guid2]
             assertNotNull(largeJson)
             val largeTree = objectMapper.readTree(largeJson!!)
@@ -144,7 +161,18 @@ class JmsToKafkaLogBridgeIntegrationTest {
             assertTrue(largeRaw.size > 100_000, "Large payload should exceed 100KB")
             assertArrayEquals(largeRaw, Base64.getDecoder().decode(largeTree["raw_payload_b64"].asString()))
 
-            assertTrue(bridge.forwardedCount >= 2L)
+            // 4MB 대용량 표준전문 검증 (Base64 ~5.59MB -> ZSTD 10MB 상한 통과 + 바이트 완전 일치)
+            val fourMbJson = records[guid3]
+            assertNotNull(fourMbJson)
+            val fourMbTree = objectMapper.readTree(fourMbJson!!)
+            assertEquals(guid3, fourMbTree["guid"].asString())
+            assertEquals("BATCH_TX", fourMbTree["interface_id"].asString())
+            assertEquals("0000", fourMbTree["response_code"].asString())
+            assertEquals(4 * 1024 * 1024, fourMbTree["payload_size"].asInt())
+            val restoredFourMb = Base64.getDecoder().decode(fourMbTree["raw_payload_b64"].asString())
+            assertArrayEquals(fourMbRaw, restoredFourMb)
+
+            assertTrue(bridge.forwardedCount >= 3L)
             assertEquals(0L, bridge.failedCount)
         } finally {
             consumer.close()
@@ -192,6 +220,33 @@ class JmsToKafkaLogBridgeIntegrationTest {
         customerName.toByteArray(eucKr).copyInto(result, 52)
         amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 72)
         memoBytes.copyInto(result, 84)
+        return result
+    }
+
+    private fun buildExactSizeFixedEucKrTelegram(
+        totalSize: Int,
+        guid: String,
+        interfaceId: String,
+        responseCode: String,
+        customerName: String,
+        amount: Long,
+        eucKr: Charset,
+    ): ByteArray {
+        val result = ByteArray(totalSize) { 0x20 }
+        totalSize.toString().padStart(8, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 0)
+        guid.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 8)
+        interfaceId.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 40)
+        responseCode.toByteArray(StandardCharsets.US_ASCII).copyInto(result, 48)
+        customerName.toByteArray(eucKr).copyInto(result, 52)
+        amount.toString().padStart(12, '0').toByteArray(StandardCharsets.US_ASCII).copyInto(result, 72)
+
+        val pattern = "대용량정산내역행_0123456789ABCDEF|".toByteArray(eucKr)
+        var cursor = 84
+        while (cursor < totalSize) {
+            val copyLen = minOf(pattern.size, totalSize - cursor)
+            pattern.copyInto(result, cursor, 0, copyLen)
+            cursor += copyLen
+        }
         return result
     }
 }

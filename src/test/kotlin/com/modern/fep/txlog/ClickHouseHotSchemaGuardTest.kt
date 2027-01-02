@@ -58,6 +58,17 @@ class ClickHouseHotSchemaGuardTest {
             assertTrue(node != null, "Expected <$tag remove=\"1\"/> in $lightweightXmlPath")
             assertEquals("1", node!!.getAttribute("remove"), "<$tag> must set remove=\"1\"")
         }
+
+        val kafkaMsgMaxBytes = doc.getElementsByTagName("message_max_bytes").item(0).textContent.trim().toLong()
+        val kafkaFetchMaxBytes = doc.getElementsByTagName("fetch_message_max_bytes").item(0).textContent.trim().toLong()
+        assertTrue(
+            kafkaMsgMaxBytes >= 10L * 1024 * 1024,
+            "ClickHouse <kafka><message_max_bytes> must be >= 10MB for large telegrams, actual=$kafkaMsgMaxBytes",
+        )
+        assertTrue(
+            kafkaFetchMaxBytes >= 10L * 1024 * 1024,
+            "ClickHouse <kafka><fetch_message_max_bytes> must be >= 10MB for large telegrams, actual=$kafkaFetchMaxBytes",
+        )
     }
 
     @Test
@@ -71,6 +82,10 @@ class ClickHouseHotSchemaGuardTest {
         assertTrue(sql.contains("kafka_format = 'JSONEachRow'"), "DDL must use JSONEachRow")
         assertTrue(sql.contains("tryBase64Decode(raw_payload_b64)"), "MV must decode raw_payload_b64 into raw bytes")
         assertTrue(sql.contains("ENGINE = MergeTree"), "Target hot table must use MergeTree")
+        assertTrue(
+            sql.contains("kafka_max_block_size = 256"),
+            "Kafka engine should bound kafka_max_block_size to 256 to avoid RAM spikes on 4MB+ telegrams",
+        )
 
         // ClickHouse substring은 1-indexed 바이트 기준 -> Kotlin 0-indexed 오프셋 + 1과 정확히 일치해야 함
         val chCustomerStart = FixedLengthTelegramLayout.CUSTOMER_NAME_OFFSET + 1

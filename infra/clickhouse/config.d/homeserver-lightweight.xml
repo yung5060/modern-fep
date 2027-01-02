@@ -39,8 +39,10 @@
     <opentelemetry_span_log remove="1"/>
     <processors_profile_log remove="1"/>
 
-    <!-- Kafka 엔진 신규 컨슈머 그룹이 기존 적재된 fep-tx-raw 메시지부터 즉시 소비 -->
+    <!-- Kafka 엔진 신규 컨슈머 그룹이 기존 적재된 fep-tx-raw 메시지부터 즉시 소비 + 대용량(10MB) 전문 fetch 허용 -->
     <kafka>
         <auto_offset_reset>earliest</auto_offset_reset>
+        <message_max_bytes>10485760</message_max_bytes>
+        <fetch_message_max_bytes>10485760</fetch_message_max_bytes>
     </kafka>
 </clickhouse>

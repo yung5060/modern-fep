@@ -64,7 +64,7 @@ SETTINGS
     kafka_group_name = 'clickhouse_fep_tx_hot_v1',
     kafka_format = 'JSONEachRow',
     kafka_num_consumers = 1,
-    kafka_max_block_size = 4096,
+    kafka_max_block_size = 256,
     kafka_skip_broken_messages = 100;
 
 -- 3. 자동 적재 Materialized View (Base64 -> 순수 EUC-KR 바이트 즉시 복원)
