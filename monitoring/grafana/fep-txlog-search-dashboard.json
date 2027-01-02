@@ -543,6 +543,27 @@
             ]
           },
           {
+            "matcher": { "id": "byName", "options": "download" },
+            "properties": [
+              { "id": "custom.width", "value": 95 },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": true,
+                    "title": "UTF-8 원문 파일 다운로드 (.txt)",
+                    "url": "${download_base_url}/api/logs/download?guid=${__data.fields.guid}&direction=${__data.fields.direction}&encoding=utf8"
+                  },
+                  {
+                    "targetBlank": true,
+                    "title": "EUC-KR 원문 바이너리 다운로드 (.euckr.bin)",
+                    "url": "${download_base_url}/api/logs/download?guid=${__data.fields.guid}&direction=${__data.fields.direction}&encoding=euckr"
+                  }
+                ]
+              }
+            ]
+          },
+          {
             "matcher": { "id": "byName", "options": "raw_payload_text" },
             "properties": [
               { "id": "custom.width", "value": 480 }
@@ -563,7 +584,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "sql",
-          "rawSql": "SELECT\n  event_time,\n  direction,\n  guid,\n  interface_id,\n  response_code,\n  elapsed_ms,\n  customer_name,\n  amount,\n  if(\n    lengthUTF8(memo) > 500,\n    concat(substringUTF8(memo, 1, 500), '... [truncated]'),\n    memo\n  ) AS memo,\n  payload_size,\n  channel_id,\n  if(\n    lengthUTF8(raw_payload_text) > 2000,\n    concat(substringUTF8(raw_payload_text, 1, 2000), '... [truncated, full in ClickHouse/Cold]'),\n    raw_payload_text\n  ) AS raw_payload_text\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND guid = if(\n    '${selected_guid}' != '',\n    '${selected_guid}',\n    (\n      SELECT guid\n      FROM fep_logs.tx_log_hot\n      WHERE $__timeFilter(event_time)\n        AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n        AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n        AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\n      ORDER BY event_time DESC\n      LIMIT 1\n    )\n  )\nORDER BY if(endsWith(direction, '_REQ'), 0, 1) ASC, event_time ASC",
+          "rawSql": "SELECT\n  event_time,\n  direction,\n  guid,\n  interface_id,\n  response_code,\n  elapsed_ms,\n  customer_name,\n  amount,\n  if(\n    lengthUTF8(memo) > 500,\n    concat(substringUTF8(memo, 1, 500), '... [truncated]'),\n    memo\n  ) AS memo,\n  payload_size,\n  '다운로드' AS download,\n  channel_id,\n  if(\n    lengthUTF8(raw_payload_text) > 2000,\n    concat(substringUTF8(raw_payload_text, 1, 2000), '... [truncated, full in ClickHouse/Cold]'),\n    raw_payload_text\n  ) AS raw_payload_text\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND guid = if(\n    '${selected_guid}' != '',\n    '${selected_guid}',\n    (\n      SELECT guid\n      FROM fep_logs.tx_log_hot\n      WHERE $__timeFilter(event_time)\n        AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n        AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n        AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\n      ORDER BY event_time DESC\n      LIMIT 1\n    )\n  )\nORDER BY if(endsWith(direction, '_REQ'), 0, 1) ASC, event_time ASC",
           "refId": "A"
         }
       ],
@@ -654,6 +675,15 @@
         "name": "selected_guid",
         "options": [{ "selected": true, "text": "", "value": "" }],
         "query": "",
+        "type": "textbox"
+      },
+      {
+        "current": { "selected": true, "text": "http://oksusu-swamp:8091", "value": "http://oksusu-swamp:8091" },
+        "hide": 0,
+        "label": "원문 다운로드 서버",
+        "name": "download_base_url",
+        "options": [{ "selected": true, "text": "http://oksusu-swamp:8091", "value": "http://oksusu-swamp:8091" }],
+        "query": "http://oksusu-swamp:8091",
         "type": "textbox"
       }
     ]

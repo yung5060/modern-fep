@@ -12,7 +12,16 @@ data class LogBridgeProperties(
     val sourceQueue: String = DEFAULT_SOURCE_QUEUE,
     val targetTopic: String = DEFAULT_TARGET_TOPIC,
     val listenerConcurrency: String = "1-2",
+    val clickhouse: ClickHouseDownloadProperties = ClickHouseDownloadProperties(),
 ) {
+    data class ClickHouseDownloadProperties(
+        val enabled: Boolean = true,
+        val url: String = "http://host.docker.internal:8123",
+        val database: String = "fep_logs",
+        val username: String = "fep_admin",
+        val password: String = "fep_admin",
+    )
+
     init {
         require(sourceQueue.isNotBlank()) { "sourceQueue must not be blank" }
         require(targetTopic.isNotBlank()) { "targetTopic must not be blank" }

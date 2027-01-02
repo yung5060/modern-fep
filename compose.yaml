@@ -116,6 +116,10 @@ services:
       LOGBRIDGE_SOURCE_QUEUE: ${LOGBRIDGE_SOURCE_QUEUE:-FEP.TX.LOG.MIRROR.Q}
       LOGBRIDGE_TARGET_TOPIC: ${LOGBRIDGE_TARGET_TOPIC:-fep-tx-raw}
       LOGBRIDGE_CONCURRENCY: ${LOGBRIDGE_CONCURRENCY:-1-2}
+      # Grafana Detail 패널 1클릭 대용량 원문 스트리밍 다운로드용 ClickHouse 연결
+      LOGBRIDGE_CLICKHOUSE_URL: ${LOGBRIDGE_CLICKHOUSE_URL:-http://host.docker.internal:8123}
+      LOGBRIDGE_CLICKHOUSE_USER: ${LOGBRIDGE_CLICKHOUSE_USER:-fep_admin}
+      LOGBRIDGE_CLICKHOUSE_PASSWORD: ${LOGBRIDGE_CLICKHOUSE_PASSWORD:-fep_admin}
     deploy:
       resources:
         limits:
