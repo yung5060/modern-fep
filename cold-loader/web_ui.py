@@ -292,7 +292,7 @@ def search_master(
         master_rows = con.execute(
             f"""
             SELECT
-                MIN(event_time) AS tx_time,
+                strftime(MIN(event_time) AT TIME ZONE 'Asia/Seoul', '%Y-%m-%d %H:%M:%S.%g') AS tx_time,
                 MIN(event_date) AS tx_date,
                 guid,
                 CASE WHEN SUM(CASE WHEN STARTS_WITH(direction, 'OUTBOUND') THEN 1 ELSE 0 END) > 0
@@ -310,7 +310,7 @@ def search_master(
             WHERE {where_sql}
             GROUP BY guid
             {having_sql}
-            ORDER BY tx_time DESC
+            ORDER BY MIN(event_time) DESC
             LIMIT ?
             """,
             [*params, *having_params, limit],
