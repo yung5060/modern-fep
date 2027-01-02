@@ -31,6 +31,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interface-id", default="", help="특정 인터페이스 ID 필터 (예: CARD_AUT, BANK_TRF)")
     parser.add_argument("--response-code", default="", help="응답코드 필터 (예: 0000, 9001)")
     parser.add_argument("--limit", type=int, default=15, help="최대 출력 행 수 (기본 15)")
+    parser.add_argument("--full", action="store_true", help="대용량 전문(3~4MB+)도 절단 없이 전체 출력")
     return parser.parse_args()
 
 
@@ -165,6 +166,11 @@ def main() -> int:
         amount = slice_amount(raw_bytes)
         memo = slice_euckr_bytes(raw_bytes, MEMO_OFFSET, -1)
         raw_text = slice_euckr_bytes(raw_bytes, 0, -1)
+        if not args.full:
+            if len(memo) > 120:
+                memo = f"{memo[:120]}... [truncated]"
+            if len(raw_text) > 200:
+                raw_text = f"{raw_text[:200]}... [truncated, total={len(raw_bytes)}B]"
         print(
             " | ".join(
                 str(v)

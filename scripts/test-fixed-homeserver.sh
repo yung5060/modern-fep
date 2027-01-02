@@ -42,6 +42,7 @@ Scenarios (100% EUC-KR 고정길이 표준전문 전용):
   inbound-drop        타발 내부 승인계 무응답 타임아웃 (CARD_CNC, DROP_TIMEOUT)
   concurrent          당발 10건 + 타발 10건 고정길이 동시 멀티플렉싱 부하 테스트
   load                로그 파이프라인/Grafana 대시보드 확인용 복합 고정길이 트래픽 생성 (기본 50건)
+  large               3.5MB 대용량 EUC-KR 표준전문 당발/타발 왕복 및 Hot/Cold 파이프라인 검증
 EOF
 }
 
@@ -389,6 +390,53 @@ run_load() {
   fi
 }
 
+send_large_fixed() {
+  local label="$1"
+  local path="$2"
+  local iface="$3"
+  local cname="$4"
+  local amount="$5"
+
+  local payload_file resp_file http_code
+  payload_file="$(mktemp)"
+  resp_file="$(mktemp)"
+
+  # 1블록(EUC-KR 34B: 한글 8자*2B + ASCII 18B) x 108,000회 ≈ 3.50 MiB EUC-KR 표준전문
+  awk -v iface="$iface" -v cname="$cname" -v amt="$amount" 'BEGIN {
+    printf "{\"interfaceId\":\"%s\",\"customerName\":\"%s\",\"amount\":%s,\"timeoutMs\":20000,\"memo\":\"", iface, cname, amt;
+    chunk = "대용량정산내역행_0123456789ABCDEF|";
+    for (i = 0; i < 108000; i++) { printf "%s", chunk; }
+    printf "\"}";
+  }' > "$payload_file"
+
+  http_code="$(curl -sS --max-time 30 -X POST -H "Content-Type: application/json" \
+    --data-binary "@${payload_file}" -o "${resp_file}" -w "%{http_code}" "${BASE_URL}${path}" || echo "000")"
+
+  local summary req_bytes res_bytes
+  summary="$(grep -oE '"(txId|requestBytes|responseBytes|responseCode|telegramLength|elapsedMs)":[^,}]+' "${resp_file}" | tr '\n' ' ')"
+  req_bytes="$(grep -oE '"requestBytes":[0-9]+' "${resp_file}" | head -n 1 | cut -d: -f2)"
+  res_bytes="$(grep -oE '"responseBytes":[0-9]+' "${resp_file}" | head -n 1 | cut -d: -f2)"
+  echo "HTTP ${http_code}: ${summary}"
+
+  if [ "$http_code" = "200" ] \
+    && grep -q '"responseCode":"0000"' "${resp_file}" \
+    && [ -n "$req_bytes" ] && [ "$req_bytes" -ge 3500000 ] \
+    && [ "$req_bytes" = "$res_bytes" ]; then
+    pass "$label" "3.5MB 대용량 EUC-KR 표준전문 왕복 성공 (${req_bytes}B, 8B 길이헤더 일치)"
+  else
+    fail "$label" "3.5MB 대용량 전문 실패 (HTTP ${http_code}, req=${req_bytes:-0}B, res=${res_bytes:-0}B)"
+  fi
+
+  rm -f "$payload_file" "$resp_file"
+}
+
+run_large() {
+  echo ""
+  echo "=== [11] 3.5MB 대용량 EUC-KR 표준전문 당발/타발 왕복 테스트 ==="
+  send_large_fixed "large-outbound" "/api/core/outbound/send-fixed" "BATCH_TX" "홍길동" "50000000"
+  send_large_fixed "large-inbound"  "/api/van/send-fixed"          "BATCH_IN" "최지우" "75000000"
+}
+
 echo "=========================================="
 echo " modern-fep Fixed-Length EUC-KR Test Suite"
 echo " Target: ${BASE_URL} | Scenario: ${SCENARIO}"
@@ -418,6 +466,7 @@ case "$SCENARIO" in
   inbound-drop)        run_inbound_drop ;;
   concurrent)          run_concurrent ;;
   load)                run_load ;;
+  large)               run_large ;;
   *)
     echo "Unknown scenario: $SCENARIO" >&2
     print_usage >&2

@@ -56,8 +56,9 @@ Spark·Flink·Trino 같은 무거운 JVM 분산 엔진 없이, **SeaweedFS(`weed
       ICEBERG_SIGNING_NAME: "s3tables"
       ICEBERG_NAMESPACE: "fep_cold"
       ICEBERG_TABLE: "tx_log_cold"
-      # 소파일 방지 마이크로배치 기준 (500건 또는 30초마다 ZSTD Parquet 1파일 커밋)
+      # 소파일 방지 및 대용량 전문 메모리 보호 마이크로배치 기준 (500건 또는 32MB 또는 30초마다 ZSTD Parquet 1파일 커밋)
       BATCH_MAX_ROWS: "500"
+      BATCH_MAX_BYTES: "33554432"
       BATCH_MAX_SECONDS: "30"
     deploy:
       resources:

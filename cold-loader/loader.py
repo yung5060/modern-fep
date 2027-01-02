@@ -59,6 +59,7 @@ class ColdLoaderConfig:
         self.iceberg_table = os.getenv("ICEBERG_TABLE", "tx_log_cold")
 
         self.batch_max_rows = max(1, int(os.getenv("BATCH_MAX_ROWS", "500")))
+        self.batch_max_bytes = max(1024 * 1024, int(os.getenv("BATCH_MAX_BYTES", str(32 * 1024 * 1024))))
         self.batch_max_seconds = max(5, int(os.getenv("BATCH_MAX_SECONDS", "30")))
         self.poll_timeout_seconds = float(os.getenv("POLL_TIMEOUT_SECONDS", "1.0"))
 
@@ -154,7 +155,7 @@ def ensure_iceberg_table(cfg: ColdLoaderConfig) -> Table:
             time.sleep(wait_sec)
 
 
-def flush_batch(table: Table, consumer: Consumer, batch: list[dict[str, Any]]) -> bool:
+def flush_batch(table: Table, consumer: Consumer, batch: list[dict[str, Any]], batch_bytes: int) -> bool:
     if not batch:
         return True
     started = time.monotonic()
@@ -164,26 +165,33 @@ def flush_batch(table: Table, consumer: Consumer, batch: list[dict[str, Any]]) -
         consumer.commit(asynchronous=False)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         logger.info(
-            "Committed Cold Iceberg micro-batch: rows=%d, parquet_codec=zstd, elapsed_ms=%d",
+            "Committed Cold Iceberg micro-batch: rows=%d, raw_bytes=%d, parquet_codec=zstd, elapsed_ms=%d",
             len(batch),
+            batch_bytes,
             elapsed_ms,
         )
         batch.clear()
         return True
     except Exception as ex:
-        logger.error("Failed to commit micro-batch (%d rows) to Iceberg; will retry: %s", len(batch), ex)
+        logger.error(
+            "Failed to commit micro-batch (rows=%d, raw_bytes=%d) to Iceberg; will retry: %s",
+            len(batch),
+            batch_bytes,
+            ex,
+        )
         return False
 
 
 def main() -> int:
     cfg = ColdLoaderConfig()
     logger.info(
-        "Starting fep-cold-loader (kafka=%s topic=%s group=%s iceberg=%s batch=%d rows/%ds)",
+        "Starting fep-cold-loader (kafka=%s topic=%s group=%s iceberg=%s batch=%d rows/%d bytes/%ds)",
         cfg.kafka_brokers,
         cfg.kafka_topic,
         cfg.kafka_group_id,
         cfg.iceberg_rest_uri,
         cfg.batch_max_rows,
+        cfg.batch_max_bytes,
         cfg.batch_max_seconds,
     )
 
@@ -195,8 +203,8 @@ def main() -> int:
             "group.id": cfg.kafka_group_id,
             "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
-            "fetch.max.bytes": 10 * 1024 * 1024,
-            "max.partition.fetch.bytes": 6 * 1024 * 1024,
+            "fetch.max.bytes": 16 * 1024 * 1024,
+            "max.partition.fetch.bytes": 10 * 1024 * 1024,
         }
     )
     consumer.subscribe([cfg.kafka_topic])
@@ -212,6 +220,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, handle_signal)
 
     batch: list[dict[str, Any]] = []
+    batch_bytes = 0
     last_flush = time.monotonic()
 
     try:
@@ -223,16 +232,21 @@ def main() -> int:
                         logger.warning("Kafka poll error: %s", msg.error())
                 else:
                     try:
-                        batch.append(parse_kafka_envelope(msg.value()))
+                        row = parse_kafka_envelope(msg.value())
+                        batch.append(row)
+                        batch_bytes += len(row["raw_payload"])
                     except Exception as parse_ex:
                         logger.warning("Skipping malformed Kafka message at offset=%s: %s", msg.offset(), parse_ex)
 
             now = time.monotonic()
-            should_flush = len(batch) >= cfg.batch_max_rows or (
-                len(batch) > 0 and (now - last_flush) >= cfg.batch_max_seconds
+            should_flush = (
+                len(batch) >= cfg.batch_max_rows
+                or batch_bytes >= cfg.batch_max_bytes
+                or (len(batch) > 0 and (now - last_flush) >= cfg.batch_max_seconds)
             )
             if should_flush:
-                if flush_batch(table, consumer, batch):
+                if flush_batch(table, consumer, batch, batch_bytes):
+                    batch_bytes = 0
                     last_flush = now
                 else:
                     # 브로커/스토리지 일시 장애 시 과도한 재시도 스핀 방지
@@ -240,7 +254,7 @@ def main() -> int:
                     table = ensure_iceberg_table(cfg)
     finally:
         if batch:
-            flush_batch(table, consumer, batch)
+            flush_batch(table, consumer, batch, batch_bytes)
         consumer.close()
         logger.info("fep-cold-loader stopped cleanly.")
     return 0

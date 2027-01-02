@@ -56,10 +56,14 @@ class GrafanaDashboardGuardTest {
             }
         }
 
-        // ClickHouse 공식 플러그인 + Schema-on-Read 뷰 + 전체 원문 평문 컬럼 확인
+        // ClickHouse 공식 플러그인 + Schema-on-Read 뷰 + 전체 원문 평문(2,000자 안전 미리보기) 컬럼 확인
         assertTrue(raw.contains("grafana-clickhouse-datasource"))
         assertTrue(raw.contains("fep_logs.v_tx_log_decoded"))
         assertTrue(raw.contains("raw_payload_text"))
+        assertTrue(
+            raw.contains("substringUTF8(raw_payload_text, 1, 2000)"),
+            "Detail panel must truncate raw_payload_text to 2,000 chars to protect browser on 4MB+ telegrams",
+        )
         assertTrue(raw.contains("\$__timeFilter(event_time)"))
     }
 

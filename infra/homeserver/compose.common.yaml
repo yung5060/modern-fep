@@ -30,8 +30,8 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      # 대용량 고정길이 전문(4MB+ 원문 -> Base64 Envelope ~5.5MB+) 수용을 위한 10MB 상한 정렬
-      KAFKA_MESSAGE_MAX_BYTES: 10485760
+      # 실무 정석: 브로커 전역 message.max.bytes는 기본 1MB 안전장치 유지,
+      # 복제 채널만 10MB 허용하고 대용량 토픽(fep-tx-raw)에만 개별 max.message.bytes를 적용한다.
       KAFKA_REPLICA_FETCH_MAX_BYTES: 10485760
       CLUSTER_ID: "homeserver-kafka-cluster"
     deploy:
@@ -189,6 +189,7 @@ services:
       ICEBERG_NAMESPACE: "fep_cold"
       ICEBERG_TABLE: "tx_log_cold"
       BATCH_MAX_ROWS: "500"
+      BATCH_MAX_BYTES: "33554432"
       BATCH_MAX_SECONDS: "30"
     deploy:
       resources:

@@ -42,6 +42,15 @@ class ColdTierContractGuardTest {
         val loaderSrc = Files.readString(loaderPy, StandardCharsets.UTF_8)
         assertTrue(loaderSrc.contains("\"enable.auto.commit\": False"), "Must disable auto commit until Iceberg append succeeds")
         assertTrue(loaderSrc.contains("consumer.commit(asynchronous=False)"), "Must commit Kafka offsets after Iceberg append")
+        assertTrue(loaderSrc.contains("BATCH_MAX_BYTES"), "Cold loader must support byte-based early flush (BATCH_MAX_BYTES)")
+        assertTrue(
+            loaderSrc.contains("\"max.partition.fetch.bytes\": 10 * 1024 * 1024"),
+            "Cold loader must allow 10MB partition fetch for large telegrams",
+        )
+        assertTrue(
+            loaderSrc.contains("\"fetch.max.bytes\": 16 * 1024 * 1024"),
+            "Cold loader must allow >= 16MB total fetch for large telegrams",
+        )
     }
 
     @Test
