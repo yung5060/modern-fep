@@ -20,6 +20,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.ApplicationContext
 import org.springframework.http.MediaType
 import org.springframework.jms.core.JmsTemplate
+import org.springframework.jms.core.SessionCallback
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
@@ -251,6 +252,60 @@ class MockCoreApprovalSimulatorIntegrationTest {
                 .jsonPath("$.decoded.memo").isEqualTo("체크계좌출금")
 
             fepEcho.join()
+
+            // 4) 3.5MB 대용량 HTTP JSON 요청이 WebFlux 10MB 코덱 버퍼로 정상 왕복되는지 검증
+            val largeWebClient = WebTestClient.bindToApplicationContext(applicationContext)
+                .configureClient()
+                .codecs { it.defaultCodecs().maxInMemorySize(10 * 1024 * 1024) }
+                .build()
+            val largeEcho = launch(Dispatchers.IO) {
+                val workerJms = JmsTemplate(connectionFactory)
+                val received = workerJms.execute(
+                    SessionCallback { session ->
+                        val queue = session.createQueue("FEP.OUTBOUND.REQ.Q")
+                        session.createConsumer(queue).use { consumer ->
+                            val msg = consumer.receive(5_000L) as? BytesMessage ?: return@SessionCallback null
+                            val bytes = ByteArray(msg.bodyLength.toInt()).also { msg.readBytes(it) }
+                            msg.jmsCorrelationID to bytes
+                        }
+                    },
+                    true,
+                ) ?: return@launch
+                val (corrId, reqBytes) = received
+                val resBytes = FixedLengthEucKrTelegram.buildResponse(reqBytes, FixedLengthEucKrTelegram.CODE_SUCCESS)
+                workerJms.send("FEP.OUTBOUND.RES.Q") { session ->
+                    session.createBytesMessage().apply {
+                        jmsCorrelationID = corrId
+                        setStringProperty("FEP_STATUS", "OK")
+                        writeBytes(resBytes)
+                    }
+                }
+            }
+            val largeMemo = "대용량정산내역행_0123456789ABCDEF|".repeat(108_000) // ~3.50 MiB EUC-KR
+            val obBig = "20270102170500001OBBIG0000000001"
+            largeWebClient.post()
+                .uri("/api/core/outbound/send-fixed")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(
+                    FixedTelegramSendRequest(
+                        txId = obBig,
+                        interfaceId = "BATCH_TX",
+                        customerName = "홍길동",
+                        amount = 50_000_000L,
+                        memo = largeMemo,
+                        timeoutMs = 10_000,
+                    ),
+                )
+                .exchange()
+                .expectStatus().isOk
+                .expectBody()
+                .jsonPath("$.txId").isEqualTo(obBig)
+                .jsonPath("$.requestBytes").isEqualTo(3_672_084)
+                .jsonPath("$.responseBytes").isEqualTo(3_672_084)
+                .jsonPath("$.decoded.responseCode").isEqualTo("0000")
+                .jsonPath("$.decoded.telegramLength").isEqualTo("03672084")
+
+            largeEcho.join()
         }
     }
 

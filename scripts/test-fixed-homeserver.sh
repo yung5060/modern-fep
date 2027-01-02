@@ -412,14 +412,19 @@ send_large_fixed() {
   http_code="$(curl -sS --max-time 30 -X POST -H "Content-Type: application/json" \
     --data-binary "@${payload_file}" -o "${resp_file}" -w "%{http_code}" "${BASE_URL}${path}" || echo "000")"
 
-  local summary req_bytes res_bytes
-  summary="$(grep -oE '"(txId|requestBytes|responseBytes|responseCode|telegramLength|elapsedMs)":[^,}]+' "${resp_file}" | tr '\n' ' ')"
-  req_bytes="$(grep -oE '"requestBytes":[0-9]+' "${resp_file}" | head -n 1 | cut -d: -f2)"
-  res_bytes="$(grep -oE '"responseBytes":[0-9]+' "${resp_file}" | head -n 1 | cut -d: -f2)"
-  echo "HTTP ${http_code}: ${summary}"
+  local head_tail summary req_bytes res_bytes
+  head_tail="$(head -c 1024 "${resp_file}" 2>/dev/null || true) $(tail -c 256 "${resp_file}" 2>/dev/null || true)"
+  summary="$(printf '%s' "${head_tail}" | grep -oE '"(txId|requestBytes|responseBytes|responseCode|telegramLength|elapsedMs)":[^,}]+' | tr '\n' ' ' || true)"
+  req_bytes="$(printf '%s' "${head_tail}" | grep -oE '"requestBytes":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+  res_bytes="$(printf '%s' "${head_tail}" | grep -oE '"responseBytes":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+  if [ -n "$summary" ]; then
+    echo "HTTP ${http_code}: ${summary}"
+  else
+    echo "HTTP ${http_code}: $(head -c 500 "${resp_file}" 2>/dev/null || true)"
+  fi
 
   if [ "$http_code" = "200" ] \
-    && grep -q '"responseCode":"0000"' "${resp_file}" \
+    && printf '%s' "${head_tail}" | grep -q '"responseCode":"0000"' \
     && [ -n "$req_bytes" ] && [ "$req_bytes" -ge 3500000 ] \
     && [ "$req_bytes" = "$res_bytes" ]; then
     pass "$label" "3.5MB 대용량 EUC-KR 표준전문 왕복 성공 (${req_bytes}B, 8B 길이헤더 일치)"

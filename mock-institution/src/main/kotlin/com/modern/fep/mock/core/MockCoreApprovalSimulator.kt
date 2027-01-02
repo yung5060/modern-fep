@@ -26,6 +26,7 @@ import org.springframework.jms.annotation.EnableJms
 import org.springframework.jms.annotation.JmsListener
 import org.springframework.jms.config.DefaultJmsListenerContainerFactory
 import org.springframework.jms.core.JmsTemplate
+import org.springframework.jms.core.SessionCallback
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
@@ -278,19 +279,17 @@ class MockCoreApprovalSimulator(
             requestText,
         )
 
-        val receiverTemplate = JmsTemplate(connectionFactory).apply {
-            receiveTimeout = effectiveTimeoutMs
-        }
-        val reply = receiverTemplate.receiveSelected(
-            properties.outboundResponseQueue,
-            "JMSCorrelationID = '$resolvedTxId'",
+        val received = receiveReplyInOpenSession(
+            queueName = properties.outboundResponseQueue,
+            selector = "JMSCorrelationID = '$resolvedTxId'",
+            timeoutMs = effectiveTimeoutMs,
         ) ?: throw CoreOutboundTimeoutException(
             "Outbound JMS request timed out after ${effectiveTimeoutMs}ms waiting on ${properties.outboundResponseQueue} (txId=$resolvedTxId)",
         )
 
         outboundReceivedResponses.incrementAndGet()
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-        val rawReplyBytes = extractPayload(reply)
+        val rawReplyBytes = received.payload
         val responseText = if (MockAsciiLengthFrameDecoder.hasEmbeddedLengthHeader(
                 rawReplyBytes,
                 FixedLengthEucKrTelegram.TOTAL_LENGTH_FIELD_LENGTH,
@@ -306,17 +305,14 @@ class MockCoreApprovalSimulator(
         } else {
             String(rawReplyBytes, StandardCharsets.UTF_8)
         }
-        val fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull()
-        val fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull()
-        val fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull()
 
         CoreOutboundSendResult(
             txId = resolvedTxId,
             request = requestText,
             response = responseText,
-            fepStatus = fepStatus,
-            fepErrorCode = fepErrorCode,
-            fepErrorMessage = fepErrorMessage,
+            fepStatus = received.fepStatus,
+            fepErrorCode = received.fepErrorCode,
+            fepErrorMessage = received.fepErrorMessage,
             elapsedMs = elapsedMs,
         )
     }
@@ -353,32 +349,61 @@ class MockCoreApprovalSimulator(
         }
         outboundSentRequests.incrementAndGet()
 
-        val receiverTemplate = JmsTemplate(connectionFactory).apply {
-            receiveTimeout = effectiveTimeoutMs
-        }
-        val reply = receiverTemplate.receiveSelected(
-            properties.outboundResponseQueue,
-            "JMSCorrelationID = '$resolvedTxId'",
+        val received = receiveReplyInOpenSession(
+            queueName = properties.outboundResponseQueue,
+            selector = "JMSCorrelationID = '$resolvedTxId'",
+            timeoutMs = effectiveTimeoutMs,
         ) ?: throw CoreOutboundTimeoutException(
             "Outbound fixed JMS request timed out after ${effectiveTimeoutMs}ms waiting on ${properties.outboundResponseQueue} (txId=$resolvedTxId)",
         )
 
         outboundReceivedResponses.incrementAndGet()
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-        val responseBytes = extractPayload(reply)
-        val fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull()
-        val fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull()
-        val fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull()
+        val responseBytes = received.payload
 
         CoreOutboundFixedSendResult(
             txId = resolvedTxId,
             requestBytes = requestBytes.size,
             responseBytes = responseBytes.size,
             decoded = FixedLengthEucKrTelegram.decodeOrNull(responseBytes),
-            fepStatus = fepStatus,
-            fepErrorCode = fepErrorCode,
-            fepErrorMessage = fepErrorMessage,
+            fepStatus = received.fepStatus,
+            fepErrorCode = received.fepErrorCode,
+            fepErrorMessage = received.fepErrorMessage,
             elapsedMs = elapsedMs,
+        )
+    }
+
+    private data class ReceivedOutboundReply(
+        val payload: ByteArray,
+        val fepStatus: String?,
+        val fepErrorCode: String?,
+        val fepErrorMessage: String?,
+    )
+
+    /**
+     * Artemis LargeMessage(>100KB)는 세션이 열려 있는 동안 `readBytes()`를 완료해야
+     * `AMQ219023 (lost connection with its session)` 예외가 나지 않으므로 `SessionCallback` 내부에서 추출한다.
+     */
+    private fun receiveReplyInOpenSession(
+        queueName: String,
+        selector: String,
+        timeoutMs: Long,
+    ): ReceivedOutboundReply? {
+        val receiverTemplate = JmsTemplate(connectionFactory)
+        return receiverTemplate.execute(
+            SessionCallback { session ->
+                val queue = session.createQueue(queueName)
+                session.createConsumer(queue, selector).use { consumer ->
+                    val reply = consumer.receive(timeoutMs) ?: return@SessionCallback null
+                    ReceivedOutboundReply(
+                        payload = extractPayload(reply),
+                        fepStatus = runCatching { reply.getStringProperty("FEP_STATUS") }.getOrNull(),
+                        fepErrorCode = runCatching { reply.getStringProperty("FEP_ERROR_CODE") }.getOrNull(),
+                        fepErrorMessage = runCatching { reply.getStringProperty("FEP_ERROR_MESSAGE") }.getOrNull(),
+                    )
+                }
+            },
+            true,
         )
     }
 
