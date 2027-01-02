@@ -109,42 +109,6 @@ class TxLogDownloadControllerTest {
     }
 
     @Test
-    fun `tier=cold 지정 시 ClickHouse S3 Cold 뷰에서 UTF-8 및 EUC-KR 원문을 다운로드한다`() {
-        val guid = "20270102181400001OBCLD0000000001"
-        val coldText = "00000094${guid}BANK_TRF0000홍길동".toByteArray(StandardCharsets.UTF_8)
-        nextResponseBytes.set(coldText)
-
-        val utf8Result = webTestClient.get()
-            .uri("/api/logs/download?guid=$guid&direction=OUTBOUND_RES&encoding=utf8&tier=cold")
-            .exchange()
-            .expectStatus().isOk
-            .expectBody(ByteArray::class.java)
-            .returnResult()
-
-        assertArrayEquals(coldText, utf8Result.responseBody)
-        assertTrue(lastSqlBody.get().contains("fep_logs.v_tx_log_cold_decoded"))
-        assertTrue(lastSqlBody.get().contains("SELECT raw_payload_text"))
-
-        val eucKrBytes = "콜드원문바이트".toByteArray(Charset.forName("EUC-KR"))
-        nextResponseBytes.set(eucKrBytes)
-        val euckrResult = webTestClient.get()
-            .uri("/api/logs/download?guid=$guid&direction=OUTBOUND_RES&encoding=euckr&tier=cold")
-            .exchange()
-            .expectStatus().isOk
-            .expectBody(ByteArray::class.java)
-            .returnResult()
-
-        assertArrayEquals(eucKrBytes, euckrResult.responseBody)
-        assertTrue(lastSqlBody.get().contains("fep_logs.v_tx_log_cold_decoded"))
-        assertTrue(lastSqlBody.get().contains("SELECT raw_payload\n"))
-
-        webTestClient.get()
-            .uri("/api/logs/download?guid=$guid&tier=invalid")
-            .exchange()
-            .expectStatus().isBadRequest
-    }
-
-    @Test
     fun `SQL 인젝션 시도 등 비정상 파라미터는 ClickHouse 호출 없이 400으로 즉시 차단하고 미존재 GUID는 404를 반환한다`() {
         webTestClient.get()
             .uri("/api/logs/download?guid=bad%27%3BDROP+TABLE")

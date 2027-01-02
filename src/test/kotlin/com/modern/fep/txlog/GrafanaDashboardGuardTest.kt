@@ -17,7 +17,6 @@ class GrafanaDashboardGuardTest {
 
     private val mapper = jsonMapper { addModule(kotlinModule()) }
     private val txLogDashboardPath: Path = Path.of("monitoring", "grafana", "fep-txlog-search-dashboard.json")
-    private val coldDashboardPath: Path = Path.of("monitoring", "grafana", "fep-txlog-cold-dashboard.json")
     private val fepDashboardPath: Path = Path.of("monitoring", "grafana", "modern-fep-dashboard.json")
     private val commonComposePath: Path = Path.of("infra", "homeserver", "compose.common.yaml")
 
@@ -98,24 +97,6 @@ class GrafanaDashboardGuardTest {
         assertTrue(yaml.contains("job_name: \"fep-log-bridge\""))
         assertTrue(yaml.contains("cpus: \"1.0\""))
         assertTrue(yaml.contains("memory: 1.5g"))
-    }
-
-    @Test
-    fun `Cold 영역 온디맨드 조회 대시보드 JSON이 유효하며 자동 새로고침 비활성화 및 tier=cold 다운로드를 제공한다`() {
-        assertTrue(Files.exists(coldDashboardPath), "Missing $coldDashboardPath")
-        val raw = Files.readString(coldDashboardPath, StandardCharsets.UTF_8)
-        val root = mapper.readTree(raw)
-
-        assertEquals("", root["refresh"].asString(), "Cold S3 dashboard must disable auto-refresh for on-demand queries")
-
-        val panels = root["panels"]
-        assertTrue(panels.isArray && panels.size() >= 8)
-        val ids = (0 until panels.size()).map { panels[it]["id"].asInt() }
-        assertEquals(ids.size, ids.toSet().size, "Cold dashboard panel IDs must be unique")
-
-        assertTrue(raw.contains("fep_logs.v_tx_log_cold_decoded"), "Must query ClickHouse Cold S3 view")
-        assertTrue(raw.contains("GROUP BY guid"), "Cold Master panel must aggregate by GUID")
-        assertTrue(raw.contains("tier=cold"), "Cold Detail download links must pass tier=cold")
-        assertTrue(raw.contains("substringUTF8(raw_payload_text, 1, 2000)"), "Cold Detail must cap browser preview to 2000 chars")
+        assertTrue(yaml.contains("container_name: fep-cold-ui"), "Compose must isolate Cold query UI in dedicated fep-cold-ui container")
     }
 }

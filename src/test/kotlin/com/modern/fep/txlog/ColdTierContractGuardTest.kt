@@ -15,6 +15,7 @@ class ColdTierContractGuardTest {
     private val schemaPy: Path = Path.of("cold-loader", "schema.py")
     private val loaderPy: Path = Path.of("cold-loader", "loader.py")
     private val queryPy: Path = Path.of("cold-loader", "query_cold.py")
+    private val webUiPy: Path = Path.of("cold-loader", "web_ui.py")
     private val dockerfile: Path = Path.of("cold-loader", "Dockerfile")
     private val readme: Path = Path.of("infra", "cold", "README.md")
     private val verifyScript: Path = Path.of("scripts", "verify-cold-iceberg.sh")
@@ -24,7 +25,13 @@ class ColdTierContractGuardTest {
         assertTrue(Files.exists(schemaPy), "Missing $schemaPy")
         assertTrue(Files.exists(loaderPy), "Missing $loaderPy")
         assertTrue(Files.exists(queryPy), "Missing $queryPy")
+        assertTrue(Files.exists(webUiPy), "Missing $webUiPy")
         assertTrue(Files.exists(dockerfile), "Missing $dockerfile")
+
+        val webUiSrc = Files.readString(webUiPy, StandardCharsets.UTF_8)
+        assertTrue(webUiSrc.contains("DUCKDB_MEMORY_LIMIT"), "Cold Web UI must enforce DuckDB memory_limit to prevent OOM")
+        assertTrue(webUiSrc.contains("to_arrow_batch_reader()"), "Cold Web UI must stream Arrow batches instead of loading all 3.5MB rows")
+        assertTrue(webUiSrc.contains("/api/cold/download"), "Cold Web UI must expose streaming raw download endpoint")
 
         val schemaSrc = Files.readString(schemaPy, StandardCharsets.UTF_8)
         assertTrue(schemaSrc.contains("\"write.parquet.compression-codec\": \"zstd\""), "Iceberg must use ZSTD Parquet")

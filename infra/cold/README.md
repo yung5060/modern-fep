@@ -66,6 +66,35 @@ Spark·Flink·Trino 같은 무거운 JVM 분산 엔진 없이, **SeaweedFS(`weed
           cpus: "0.5"
           memory: 384m
     restart: unless-stopped
+
+  cold-ui:
+    build:
+      context: https://github.com/yung5060/modern-fep.git#main
+      dockerfile: cold-loader/Dockerfile
+    container_name: fep-cold-ui
+    depends_on:
+      - seaweedfs
+    ports:
+      - "8092:8092" # 독립 Cold 장기 거래 로그 웹 검색 UI (http://oksusu-swamp:8092)
+    command: ["uvicorn", "web_ui:app", "--host", "0.0.0.0", "--port", "8092"]
+    environment:
+      S3_ENDPOINT: "http://seaweedfs:8333"
+      S3_ACCESS_KEY: "fep_admin"
+      S3_SECRET_KEY: "fep_admin"
+      S3_REGION: "us-east-1"
+      ICEBERG_WAREHOUSE_BUCKET: "warehouse"
+      ICEBERG_REST_URI: "http://seaweedfs:8181"
+      ICEBERG_AUTH_MODE: "sigv4"
+      ICEBERG_SIGNING_NAME: "s3tables"
+      ICEBERG_NAMESPACE: "fep_cold"
+      ICEBERG_TABLE: "tx_log_cold"
+      DUCKDB_MEMORY_LIMIT: "200MB"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384m
+    restart: unless-stopped
 ```
 
 ### 2. `volumes:` 하단에 볼륨 추가

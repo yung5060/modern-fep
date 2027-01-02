@@ -11,6 +11,7 @@ WORKDIR /app
 COPY cold-loader/requirements.txt /app/requirements.txt
 RUN pip install --upgrade pip && pip install -r /app/requirements.txt
 
-COPY cold-loader/schema.py cold-loader/loader.py cold-loader/query_cold.py /app/
+COPY cold-loader/schema.py cold-loader/loader.py cold-loader/query_cold.py cold-loader/web_ui.py /app/
 
-ENTRYPOINT ["python", "/app/loader.py"]
+EXPOSE 8092
+CMD ["python", "/app/loader.py"]
