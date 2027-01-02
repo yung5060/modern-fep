@@ -49,6 +49,15 @@ class GrafanaDashboardGuardTest {
         assertTrue(raw.contains("var-selected_guid="), "Master table must drill down into selected_guid via Data Link")
         assertTrue(raw.contains("/api/logs/download?guid="), "Detail table must provide 1-click raw payload download link")
 
+        // Master 패널(id=30)은 대용량(3~4MB) raw_payload OOM 방지를 위해 v_tx_log_decoded가 아닌 tx_log_hot 메타데이터만 집계해야 함
+        val masterPanel = (0 until panels.size()).map { panels[it] }.first { it["id"].asInt() == 30 }
+        val masterSql = masterPanel["targets"][0]["rawSql"].asString()
+        assertTrue(masterSql.contains("FROM fep_logs.tx_log_hot"), "Master panel must query tx_log_hot metadata only")
+        assertTrue(
+            !masterSql.contains("v_tx_log_decoded") && !masterSql.contains("raw_payload"),
+            "Master panel must not scan raw_payload/v_tx_log_decoded during GROUP BY guid",
+        )
+
         // Grafana custom allValue는 :sqlstring이 감싸지 않으므로 SQL 리터럴 따옴표("'__ALL__'")가 포함되어야 함
         for (i in 0 until vars.size()) {
             val v = vars[i]

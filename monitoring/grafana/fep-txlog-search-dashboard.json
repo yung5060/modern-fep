@@ -395,7 +395,7 @@
     },
     {
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "${DS_CLICKHOUSE}" },
-      "description": "GUID 기준으로 요청(REQ)+응답(RES)을 1행으로 요약합니다. 임의의 행을 클릭하면 아래 상세 패널에 해당 거래의 요청/응답 원문 전문이 표시됩니다.",
+      "description": "GUID 기준으로 요청(REQ)+응답(RES)을 1행으로 요약합니다(원문 미스캔 메타데이터 전용 집계로 대용량 전문 포함 구간에서도 메모리 안전). 행을 클릭하면 아래 상세 패널에 EUC-KR 디코딩 및 원문 전문이 표시됩니다.",
       "fieldConfig": {
         "defaults": {
           "custom": { "align": "auto", "filterable": true },
@@ -454,10 +454,10 @@
             ]
           },
           {
-            "matcher": { "id": "byName", "options": "tx_amount" },
+            "matcher": { "id": "byName", "options": "max_bytes" },
             "properties": [
-              { "id": "unit", "value": "currencyKRW" },
-              { "id": "custom.width", "value": 120 }
+              { "id": "unit", "value": "decbytes" },
+              { "id": "custom.width", "value": 110 }
             ]
           },
           {
@@ -481,7 +481,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "sql",
-          "rawSql": "SELECT\n  min(event_time) AS tx_time,\n  guid,\n  if(countIf(startsWith(direction, 'OUTBOUND')) > 0, 'OUTBOUND', 'INBOUND') AS tx_type,\n  anyIf(interface_id, interface_id != '') AS iface_id,\n  if(\n    countIf(endsWith(direction, '_RES')) > 0,\n    anyIf(response_code, endsWith(direction, '_RES')),\n    'NO_RES'\n  ) AS final_response_code,\n  if(\n    countIf(elapsed_ms >= 0) > 0,\n    maxIf(elapsed_ms, elapsed_ms >= 0),\n    -1\n  ) AS duration_ms,\n  anyIf(customer_name, customer_name != '') AS tx_customer,\n  max(amount) AS tx_amount,\n  if(\n    lengthUTF8(if(anyIf(memo, endsWith(direction, '_RES')) != '', anyIf(memo, endsWith(direction, '_RES')), any(memo))) > 200,\n    concat(substringUTF8(if(anyIf(memo, endsWith(direction, '_RES')) != '', anyIf(memo, endsWith(direction, '_RES')), any(memo)), 1, 200), '... [truncated]'),\n    if(anyIf(memo, endsWith(direction, '_RES')) != '', anyIf(memo, endsWith(direction, '_RES')), any(memo))\n  ) AS tx_memo,\n  max(payload_size) AS max_bytes,\n  count() AS log_count\nFROM fep_logs.v_tx_log_decoded\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY guid\nHAVING ('__ALL__' IN (${response_code:sqlstring}) OR final_response_code IN (${response_code:sqlstring}))\nORDER BY tx_time DESC\nLIMIT 200",
+          "rawSql": "SELECT\n  min(event_time) AS tx_time,\n  guid,\n  if(countIf(startsWith(direction, 'OUTBOUND')) > 0, 'OUTBOUND', 'INBOUND') AS tx_type,\n  anyIf(interface_id, interface_id != '') AS iface_id,\n  if(\n    countIf(endsWith(direction, '_RES')) > 0,\n    anyIf(response_code, endsWith(direction, '_RES')),\n    'NO_RES'\n  ) AS final_response_code,\n  if(\n    countIf(elapsed_ms >= 0) > 0,\n    maxIf(elapsed_ms, elapsed_ms >= 0),\n    -1\n  ) AS duration_ms,\n  max(payload_size) AS max_bytes,\n  count() AS log_count\nFROM fep_logs.tx_log_hot\nWHERE $__timeFilter(event_time)\n  AND ('__ALL__' IN (${interface_id:sqlstring}) OR interface_id IN (${interface_id:sqlstring}))\n  AND ('__ALL__' IN (${direction:sqlstring}) OR direction IN (${direction:sqlstring}))\n  AND ('${guid}' = '' OR positionCaseInsensitive(guid, '${guid}') > 0)\nGROUP BY guid\nHAVING ('__ALL__' IN (${response_code:sqlstring}) OR final_response_code IN (${response_code:sqlstring}))\nORDER BY tx_time DESC\nLIMIT 200",
           "refId": "A"
         }
       ],
