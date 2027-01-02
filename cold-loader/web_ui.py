@@ -14,15 +14,18 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+import time
 from datetime import datetime
 from typing import Any, Iterator
 
 import duckdb
+import pyarrow as pa
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pyiceberg.catalog import Catalog, load_catalog
 from pyiceberg.exceptions import NoSuchTableError
-from pyiceberg.expressions import AlwaysTrue, And, EqualTo, GreaterThanOrEqual, In, LessThanOrEqual
+from pyiceberg.expressions import And, EqualTo
 from pyiceberg.table import Table
 
 from schema import (
@@ -63,7 +66,119 @@ DUCKDB_MEMORY_LIMIT = os.getenv("DUCKDB_MEMORY_LIMIT", "200MB").strip()
 if not MEMORY_LIMIT_PATTERN.match(DUCKDB_MEMORY_LIMIT):
     DUCKDB_MEMORY_LIMIT = "200MB"
 
-app = FastAPI(title="Modern FEP Cold Archive Search UI", version="1.0.0")
+META_CACHE_TTL_SECONDS = max(1, int(os.getenv("META_CACHE_TTL_SECONDS", "15")))
+
+app = FastAPI(title="Modern FEP Cold Archive Search UI", version="1.1.0")
+
+
+class _SnapshotMetaCache:
+    """
+    Iceberg `snapshot_id` 기반 경량 메타데이터 캐시 (원문 `raw_payload` 미포함).
+
+    - 같은 스냅샷에서는 S3 Parquet을 다시 내려받지 않고 캐시된 경량 Arrow 테이블로 DuckDB가 10~30ms 내 응답한다.
+    - 새 마이크로배치 스냅샷이 커밋되면 TTL 만료 또는 강제 갱신 시점에 자동으로 1회만 재적재한다.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_checked: float = 0.0
+        self._snapshot_id: int | None = None
+        self._table: Table | None = None
+        self._snapshots_count: int = 0
+        self._parquet_files_count: int = 0
+        self._total_parquet_bytes: int = 0
+        self._meta_arrow: pa.Table | None = None
+        self._partitions: list[str] = []
+        self._interfaces: list[str] = []
+
+    def get_snapshot_state(self, force_refresh: bool = False) -> dict[str, Any]:
+        with self._lock:
+            now = time.monotonic()
+            if (
+                not force_refresh
+                and self._meta_arrow is not None
+                and (now - self._last_checked) < META_CACHE_TTL_SECONDS
+            ):
+                return self._snapshot_view(cache_hit=True)
+
+            table = _load_cold_table()
+            self._last_checked = now
+            if table is None:
+                self._table = None
+                self._snapshot_id = None
+                self._meta_arrow = None
+                self._snapshots_count = 0
+                self._parquet_files_count = 0
+                self._total_parquet_bytes = 0
+                self._partitions = []
+                self._interfaces = []
+                return self._snapshot_view(cache_hit=False)
+
+            current_snap = table.current_snapshot()
+            current_snap_id = current_snap.snapshot_id if current_snap is not None else -1
+            self._table = table
+            self._snapshots_count = len(list(table.metadata.snapshots))
+
+            # 스냅샷 ID가 동일하면 S3 Parquet을 다시 읽지 않고 기존 경량 메타 Arrow를 그대로 재사용한다.
+            if not force_refresh and self._meta_arrow is not None and self._snapshot_id == current_snap_id:
+                return self._snapshot_view(cache_hit=True)
+
+            started = time.monotonic()
+            files = [task.file for task in table.scan().plan_files()]
+            self._parquet_files_count = len(files)
+            self._total_parquet_bytes = sum(f.file_size_in_bytes for f in files)
+            meta_arrow = table.scan(selected_fields=META_FIELDS).to_arrow()
+            self._meta_arrow = meta_arrow
+            self._snapshot_id = current_snap_id
+
+            partitions: list[str] = []
+            interfaces: list[str] = []
+            if meta_arrow.num_rows > 0:
+                con = _open_duckdb()
+                try:
+                    con.register("meta_tbl", meta_arrow)
+                    partitions = [
+                        r[0]
+                        for r in con.execute("SELECT DISTINCT event_date FROM meta_tbl ORDER BY event_date DESC").fetchall()
+                        if r[0]
+                    ]
+                    interfaces = [
+                        r[0]
+                        for r in con.execute(
+                            "SELECT DISTINCT interface_id FROM meta_tbl WHERE interface_id != '' ORDER BY interface_id"
+                        ).fetchall()
+                    ]
+                finally:
+                    con.close()
+
+            self._partitions = partitions
+            self._interfaces = interfaces
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            logger.info(
+                "Refreshed Cold metadata cache (snapshot_id=%s, rows=%d, parquet_files=%d, elapsed_ms=%d)",
+                current_snap_id,
+                meta_arrow.num_rows,
+                self._parquet_files_count,
+                elapsed_ms,
+            )
+            return self._snapshot_view(cache_hit=False)
+
+    def _snapshot_view(self, cache_hit: bool) -> dict[str, Any]:
+        return {
+            "ready": self._table is not None,
+            "table": self._table,
+            "snapshot_id": self._snapshot_id,
+            "snapshots": self._snapshots_count,
+            "parquet_files": self._parquet_files_count,
+            "total_parquet_bytes": self._total_parquet_bytes,
+            "meta_arrow": self._meta_arrow,
+            "partitions": self._partitions,
+            "interfaces": self._interfaces,
+            "cache_hit": cache_hit,
+        }
+
+
+_META_CACHE = _SnapshotMetaCache()
 
 
 def _build_catalog() -> Catalog:
@@ -113,24 +228,6 @@ def _load_cold_table() -> Table | None:
         return None
 
 
-def _build_date_filter(date_from: str, date_to: str):
-    exprs = []
-    if date_from:
-        if not DATE_PATTERN.match(date_from):
-            raise HTTPException(status_code=400, detail="Invalid date_from (expected YYYY-MM-DD).")
-        exprs.append(GreaterThanOrEqual("event_date", date_from))
-    if date_to:
-        if not DATE_PATTERN.match(date_to):
-            raise HTTPException(status_code=400, detail="Invalid date_to (expected YYYY-MM-DD).")
-        exprs.append(LessThanOrEqual("event_date", date_to))
-    if not exprs:
-        return AlwaysTrue()
-    result = exprs[0]
-    for e in exprs[1:]:
-        result = And(result, e)
-    return result
-
-
 def _open_duckdb() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(database=":memory:")
     con.execute(f"SET memory_limit = '{DUCKDB_MEMORY_LIMIT}'")
@@ -144,58 +241,15 @@ def _fmt_kst(dt: Any) -> str:
     return str(dt or "")
 
 
-def _enrich_master_fields(
-    table: Table,
-    date_filter: Any,
-    guids: list[str],
-) -> dict[str, dict[str, Any]]:
-    """
-    Master 화면에 표시할 최대 N건의 GUID에 대해서만 Arrow RecordBatch 스트리밍으로
-    앞 256바이트(고객명·금액·짧은 메모)만 추출해 3.5MB 대용량 행의 메모리 점유를 차단한다.
-    """
-    if not guids:
-        return {}
-    enrich_filter = And(date_filter, In("guid", guids))
-    reader = table.scan(
-        row_filter=enrich_filter,
-        selected_fields=("guid", "direction", "raw_payload"),
-    ).to_arrow_batch_reader()
-
-    enriched: dict[str, dict[str, Any]] = {}
-    for batch in reader:
-        col_guid = batch.column("guid").to_pylist()
-        col_dir = batch.column("direction").to_pylist()
-        col_raw = batch.column("raw_payload")
-        for idx, g in enumerate(col_guid):
-            direction = str(col_dir[idx] or "")
-            raw_val = col_raw[idx].as_py()
-            if not raw_val:
-                continue
-            head = bytes(raw_val[:320])
-            memo_preview = slice_euckr_bytes(head, MEMO_OFFSET, 160)
-            if len(raw_val) > MEMO_OFFSET + 160:
-                memo_preview = f"{memo_preview}... [+{len(raw_val) - MEMO_OFFSET}B]"
-            candidate = {
-                "customer_name": slice_euckr_bytes(head, CUSTOMER_NAME_OFFSET, CUSTOMER_NAME_LENGTH),
-                "amount": slice_amount(head),
-                "memo": memo_preview,
-                "is_res": direction.endswith("_RES"),
-            }
-            existing = enriched.get(g)
-            if existing is None or (candidate["is_res"] and not existing["is_res"]):
-                enriched[g] = candidate
-    return enriched
-
-
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {"status": "UP", "service": "fep-cold-ui", "duckdb_memory_limit": DUCKDB_MEMORY_LIMIT}
 
 
 @app.get("/api/cold/meta")
-def get_meta() -> dict[str, Any]:
-    table = _load_cold_table()
-    if table is None:
+def get_meta(refresh: bool = Query(default=False)) -> dict[str, Any]:
+    state = _META_CACHE.get_snapshot_state(force_refresh=refresh)
+    if not state["ready"]:
         return {
             "ready": False,
             "snapshots": 0,
@@ -204,33 +258,19 @@ def get_meta() -> dict[str, Any]:
             "partitions": [],
             "interfaces": [],
             "duckdb_memory_limit": DUCKDB_MEMORY_LIMIT,
+            "cache_hit": False,
         }
-
-    snapshots = list(table.metadata.snapshots)
-    files = [task.file for task in table.scan().plan_files()]
-    total_bytes = sum(f.file_size_in_bytes for f in files)
-
-    arrow_meta = table.scan(selected_fields=("event_date", "interface_id")).to_arrow()
-    partitions: list[str] = []
-    interfaces: list[str] = []
-    if arrow_meta.num_rows > 0:
-        con = _open_duckdb()
-        try:
-            con.register("meta_tbl", arrow_meta)
-            partitions = [r[0] for r in con.execute("SELECT DISTINCT event_date FROM meta_tbl ORDER BY event_date DESC").fetchall() if r[0]]
-            interfaces = [r[0] for r in con.execute("SELECT DISTINCT interface_id FROM meta_tbl WHERE interface_id != '' ORDER BY interface_id").fetchall()]
-        finally:
-            con.close()
 
     return {
         "ready": True,
         "table": f"{os.getenv('ICEBERG_NAMESPACE', 'fep_cold')}.{os.getenv('ICEBERG_TABLE', 'tx_log_cold')}",
-        "snapshots": len(snapshots),
-        "parquet_files": len(files),
-        "total_parquet_bytes": total_bytes,
-        "partitions": partitions,
-        "interfaces": interfaces,
+        "snapshots": state["snapshots"],
+        "parquet_files": state["parquet_files"],
+        "total_parquet_bytes": state["total_parquet_bytes"],
+        "partitions": state["partitions"],
+        "interfaces": state["interfaces"],
         "duckdb_memory_limit": DUCKDB_MEMORY_LIMIT,
+        "cache_hit": state["cache_hit"],
     }
 
 
@@ -243,18 +283,32 @@ def search_master(
     direction: str = Query(default=""),
     guid: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=300),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    table = _load_cold_table()
-    if table is None:
-        return {"kpi": {"total_logs": 0, "total_tx": 0, "archived_days": 0, "max_bytes": 0}, "rows": []}
+    clean_from = date_from.strip()
+    clean_to = date_to.strip()
+    if clean_from and not DATE_PATTERN.match(clean_from):
+        raise HTTPException(status_code=400, detail="Invalid date_from (expected YYYY-MM-DD).")
+    if clean_to and not DATE_PATTERN.match(clean_to):
+        raise HTTPException(status_code=400, detail="Invalid date_to (expected YYYY-MM-DD).")
 
-    date_filter = _build_date_filter(date_from.strip(), date_to.strip())
-    arrow_meta = table.scan(row_filter=date_filter, selected_fields=META_FIELDS).to_arrow()
-    if arrow_meta.num_rows == 0:
-        return {"kpi": {"total_logs": 0, "total_tx": 0, "archived_days": 0, "max_bytes": 0}, "rows": []}
+    state = _META_CACHE.get_snapshot_state(force_refresh=refresh)
+    arrow_meta = state["meta_arrow"]
+    if not state["ready"] or arrow_meta is None or arrow_meta.num_rows == 0:
+        return {
+            "kpi": {"total_logs": 0, "total_tx": 0, "archived_days": 0, "max_bytes": 0},
+            "rows": [],
+            "cache_hit": state["cache_hit"],
+        }
 
     where_parts = ["1 = 1"]
     params: list[Any] = []
+    if clean_from:
+        where_parts.append("event_date >= ?")
+        params.append(clean_from)
+    if clean_to:
+        where_parts.append("event_date <= ?")
+        params.append(clean_to)
     if interface_id.strip():
         where_parts.append("interface_id = ?")
         params.append(interface_id.strip())
@@ -318,28 +372,20 @@ def search_master(
     finally:
         con.close()
 
-    guids = [r[2] for r in master_rows]
-    enriched = _enrich_master_fields(table, date_filter, guids)
-
-    items = []
-    for tx_time, tx_date, g, tx_type, iface_id, final_res, duration_ms, max_bytes, log_count in master_rows:
-        info = enriched.get(g, {})
-        items.append(
-            {
-                "tx_time": _fmt_kst(tx_time),
-                "tx_date": tx_date,
-                "guid": g,
-                "tx_type": tx_type,
-                "interface_id": iface_id,
-                "final_response_code": final_res,
-                "duration_ms": int(duration_ms),
-                "customer_name": info.get("customer_name", ""),
-                "amount": int(info.get("amount", 0)),
-                "memo": info.get("memo", ""),
-                "max_bytes": int(max_bytes),
-                "log_count": int(log_count),
-            }
-        )
+    items = [
+        {
+            "tx_time": _fmt_kst(tx_time),
+            "tx_date": tx_date,
+            "guid": g,
+            "tx_type": tx_type,
+            "interface_id": iface_id,
+            "final_response_code": final_res,
+            "duration_ms": int(duration_ms),
+            "max_bytes": int(max_bytes),
+            "log_count": int(log_count),
+        }
+        for tx_time, tx_date, g, tx_type, iface_id, final_res, duration_ms, max_bytes, log_count in master_rows
+    ]
 
     return {
         "kpi": {
@@ -349,6 +395,7 @@ def search_master(
             "max_bytes": int(kpi_row[3]) if kpi_row else 0,
         },
         "rows": items,
+        "cache_hit": state["cache_hit"],
     }
 
 
@@ -361,7 +408,8 @@ def get_detail(
     if not GUID_PATTERN.match(clean_guid):
         raise HTTPException(status_code=400, detail="Invalid guid.")
 
-    table = _load_cold_table()
+    state = _META_CACHE.get_snapshot_state(force_refresh=False)
+    table = state["table"]
     if table is None:
         return {"guid": clean_guid, "rows": []}
 
@@ -446,7 +494,8 @@ def download_cold_payload(
     if clean_date and not DATE_PATTERN.match(clean_date):
         raise HTTPException(status_code=400, detail="Invalid event_date.")
 
-    table = _load_cold_table()
+    state = _META_CACHE.get_snapshot_state(force_refresh=False)
+    table = state["table"]
     if table is None:
         raise HTTPException(status_code=404, detail="Cold table not initialized.")
 
@@ -578,6 +627,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <select id="limit"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select>
     </div>
     <button type="submit" id="btnSearch">조회</button>
+    <button type="button" id="btnRefresh" class="secondary">최신 스냅샷 갱신</button>
     <span id="statusMsg" class="status"></span>
   </form>
 
@@ -598,10 +648,10 @@ HTML_PAGE = """<!DOCTYPE html>
         <thead>
           <tr>
             <th>거래시각 (KST)</th><th>일자</th><th>GUID</th><th>구분</th><th>인터페이스</th>
-            <th>최종응답</th><th>소요시간</th><th>고객명</th><th>금액</th><th>메모</th><th>최대크기</th><th>건수</th>
+            <th>최종응답</th><th>소요시간</th><th>최대크기</th><th>건수</th>
           </tr>
         </thead>
-        <tbody id="masterBody"><tr><td colspan="12" class="empty">조회 중...</td></tr></tbody>
+        <tbody id="masterBody"><tr><td colspan="9" class="empty">조회 중...</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -632,9 +682,9 @@ const badgeHtml = (code) => {
   return `<span class="badge b-err">${esc(code)}</span>`;
 };
 
-async function loadMeta() {
+async function loadMeta(forceRefresh = false) {
   try {
-    const res = await fetch("/api/cold/meta");
+    const res = await fetch("/api/cold/meta" + (forceRefresh ? "?refresh=true" : ""));
     const m = await res.json();
     if (!m.ready) {
       $("metaPill").textContent = "Cold Iceberg 테이블 미생성 (첫 마이크로배치 대기 중)";
@@ -642,12 +692,15 @@ async function loadMeta() {
     }
     $("metaPill").textContent = `${m.table} · Snapshots: ${m.snapshots} · Parquet: ${m.parquet_files}개 (${fmtBytes(m.total_parquet_bytes)}) · DuckDB 한도: ${m.duckdb_memory_limit}`;
     const sel = $("iface");
+    const prevVal = sel.value;
+    sel.innerHTML = `<option value="">전체</option>`;
     for (const ifId of m.interfaces || []) {
       const opt = document.createElement("option");
       opt.value = ifId; opt.textContent = ifId;
       sel.appendChild(opt);
     }
-    if (m.partitions && m.partitions.length > 0) {
+    sel.value = prevVal;
+    if (!forceRefresh && m.partitions && m.partitions.length > 0 && !$("dateTo").value) {
       $("dateTo").value = m.partitions[0];
       $("dateFrom").value = m.partitions[Math.min(m.partitions.length - 1, 6)];
     }
@@ -656,10 +709,11 @@ async function loadMeta() {
   }
 }
 
-async function runSearch(e) {
+async function runSearch(e, forceRefresh = false) {
   if (e) e.preventDefault();
-  $("statusMsg").textContent = "Iceberg Parquet 스캔 중...";
+  $("statusMsg").textContent = forceRefresh ? "Iceberg 최신 스냅샷 갱신 중..." : "DuckDB 조회 중...";
   $("btnSearch").disabled = true;
+  $("btnRefresh").disabled = true;
   const qs = new URLSearchParams({
     date_from: $("dateFrom").value,
     date_to: $("dateTo").value,
@@ -668,6 +722,7 @@ async function runSearch(e) {
     direction: $("direction").value,
     guid: $("guid").value.trim(),
     limit: $("limit").value,
+    refresh: forceRefresh ? "true" : "false",
   });
   try {
     const t0 = performance.now();
@@ -679,12 +734,12 @@ async function runSearch(e) {
     $("kTx").textContent = fmtNum(data.kpi.total_tx);
     $("kDays").textContent = fmtNum(data.kpi.archived_days);
     $("kMax").textContent = fmtBytes(data.kpi.max_bytes);
-    $("masterCount").textContent = `${data.rows.length}건 표시 (${ms}ms)`;
+    $("masterCount").textContent = `${data.rows.length}건 표시 (${ms}ms${data.cache_hit ? ", 캐시 적중" : ", S3 스캔"})`;
     $("statusMsg").textContent = `조회 완료 (${ms}ms)`;
 
     const tbody = $("masterBody");
     if (!data.rows.length) {
-      tbody.innerHTML = `<tr><td colspan="12" class="empty">조건에 맞는 Cold 거래 로그가 없습니다.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" class="empty">조건에 맞는 Cold 거래 로그가 없습니다.</td></tr>`;
       $("detailBody").innerHTML = `<div class="empty">표시할 상세 로그가 없습니다.</div>`;
       return;
     }
@@ -697,9 +752,6 @@ async function runSearch(e) {
         <td class="mono">${esc(r.interface_id)}</td>
         <td>${badgeHtml(r.final_response_code)}</td>
         <td class="mono">${r.duration_ms >= 0 ? r.duration_ms + " ms" : "-"}</td>
-        <td>${esc(r.customer_name)}</td>
-        <td class="mono">₩${fmtNum(r.amount)}</td>
-        <td>${esc(r.memo)}</td>
         <td class="mono">${fmtBytes(r.max_bytes)}</td>
         <td class="mono">${r.log_count}</td>
       </tr>
@@ -717,6 +769,7 @@ async function runSearch(e) {
     $("statusMsg").textContent = "오류: " + err.message;
   } finally {
     $("btnSearch").disabled = false;
+    $("btnRefresh").disabled = false;
   }
 }
 
@@ -778,8 +831,9 @@ window.copyPreview = async (idx) => {
   }
 };
 
-$("searchForm").addEventListener("submit", runSearch);
-loadMeta().then(() => runSearch());
+$("searchForm").addEventListener("submit", (e) => runSearch(e, false));
+$("btnRefresh").addEventListener("click", () => loadMeta(true).then(() => runSearch(null, false)));
+loadMeta().then(() => runSearch(null, false));
 </script>
 </body>
 </html>
